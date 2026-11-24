@@ -58,8 +58,18 @@ clean_given=0
 misc_given=0
 no_clean=0
 prefix="$ROOT/prefix"
+# If a prefix already lives next to the installer, run from inside it; if the
+# tree was copied (no symlinks) the prefix may instead be under src/.  All path
+# variables above are absolute, so this chdir is safe.
+if [ -d "$SELF_DIR/prefix" ]; then
+    cd "$SELF_DIR/prefix"
+elif [ -d "$SELF_DIR/src/prefix" ]; then
+    cd "$SELF_DIR/src/prefix"
+fi
 jobs="$(nproc 2>/dev/null || echo 4)"
 dxvk_tarball="${DXVK_NATIVE_TARBALL:-}"
+# Key→flag lookup for dynamic patch menus, rebuilt on each render.
+declare -A MENU_KEY_TO_FLAG
 
 menu_color=0
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
@@ -118,32 +128,18 @@ else
     c_reset=""
 fi
 
-# Build output. stream (default): the full log goes to build/logs/<phase>.log
-# and the terminal gets a filtered stream (phase notes, warnings, errors,
-# dependency failures, a progress line every 10 build steps, and a counter for
-# hidden recipe echoes). quiet: log only. verbose: no filtering. Select with
-# --verbose, --quiet or VMM_OUTPUT=stream|quiet|verbose.
-if [ -n "${VMM_OUTPUT:-}" ]; then
-    OUTPUT_MODE="$VMM_OUTPUT"
-elif [ "${VMM_VERBOSE:-0}" = 1 ]; then
-    OUTPUT_MODE=verbose
-elif [ "${VMM_QUIET:-0}" = 1 ]; then
-    OUTPUT_MODE=quiet
-else
-    OUTPUT_MODE=stream
-fi
-case "$OUTPUT_MODE" in
-    stream|quiet|verbose) ;;
-    *) OUTPUT_MODE=stream ;;
-esac
+# Build output filtering: collapse repetitive lines sharing the same prefix.
+# Threshold = consecutive lines before collapsing (default 4).
+# Prefix length = characters to compare (default 12).
+FILTER_THRESHOLD="${VMM_FILTER_THRESHOLD:-4}"
+FILTER_PREFIX_LEN="${VMM_FILTER_PREFIX_LEN:-12}"
+FILTER_ENABLED="${VMM_FILTER_ENABLED:-1}"
 
 # Compiler diagnostic flags (non-intrusive: affect output only, not codegen).
 # -Wno-error: warnings non-fatal
 # -Wno-macro-redefined: silence D3D8/D3D9 macro collisions (DXVK)
-# -fno-diagnostics-show-caret / -fno-diagnostics-show-line-numbers: drop the
-#   "^~~~~~" source excerpts and line gutters from warnings.
 # Override via VMM_CFLAGS/VMM_CXXFLAGS env vars (e.g. "" to use project defaults).
-VMM_DIAG_FLAGS="-Wno-error -Wno-macro-redefined -fno-diagnostics-show-caret -fno-diagnostics-show-line-numbers"
+VMM_DIAG_FLAGS="-Wno-error -Wno-macro-redefined"
 if [ -n "${VMM_CFLAGS+x}" ] && [ -n "$VMM_CFLAGS" ]; then
     VMM_CFLAGS="$VMM_CFLAGS $VMM_DIAG_FLAGS"
 else
@@ -156,181 +152,40 @@ else
 fi
 export VMM_CFLAGS VMM_CXXFLAGS
 
-build_filter() {
-    # Terminal-side filter for build output. Visible lines (notes, warnings,
-    # errors, dependency failures) print normally. Recipe echoes, caret
-    # excerpts, GenFds chatter and meson YES probes are suppressed; ninja and
-    # edk2 progress lines only update one in-place status line:
-    # "[N lines suppressed] [1422/3185] Compiling ...". Without a terminal,
-    # progress and the hidden counter are printed sparsely instead. The full
-    # stream is in the log.
-    local tty=0 width
-    [ -t 1 ] && tty=1
-    width=$(tput cols 2>/dev/null || echo 100)
-    case "$width" in ''|*[!0-9]*) width=100 ;; esac
-    awk -v label="${1:-build}" -v tty="$tty" -v width="$width" '
-    BEGIN {
-        split("objcopy cp rm mv mkdir touch test GenFw GenSec GenFfs GenFv GenFds GenPage GenCrc32 GenVtf Trim nasm VfrCompile EfiLdrImage EfiRom TianoCompress LzmaCompress Split iasl AmlToC antlr dlg gcc cc g++ c++ ld ar gcc-ar clang clang++ cc1 collect2 make ninja python python3 cat install strip objdump readelf truncate ln chmod sed", a, " ")
-        for (i in a) noisy[a[i]] = 1
-        hidden = 0; steps = 0; mods = 0
-        dcount = 0; dsig = ""
-        ldn = 0; lton = 0
-        redefn = 0; redefline = ""
-        sup = 0; last = ""; status_shown = 0
-    }
-    function clear_status() {
-        if (tty && status_shown) { printf "\r\033[K"; fflush(); status_shown = 0 }
-    }
-    function show_status(   s) {
-        if (!tty) return
-        s = "[" sup " lines suppressed] " last
-        if (length(s) > width - 1) s = substr(s, 1, width - 1)
-        printf "\r\033[K%s", s
-        fflush()
-        status_shown = 1
-    }
-    function out(s) {
-        clear_status()
-        print s
-        fflush()
-        sup = 0; hidden = 0
-    }
-    function hide() {
-        hidden++; sup++
-        if (tty) show_status()
-        else if (hidden >= 1000) {
-            printf "   [%s: %d lines hidden]\n", label, hidden
-            hidden = 0
-        }
-    }
-    function flush_hidden() {
-        if (!tty && hidden >= 40) printf "   [%s: %d lines hidden]\n", label, hidden
-        hidden = 0
-    }
-    function diag(s, key,   sig) {
-        sig = (key != "") ? key : s
-        if (key == "") gsub(/[0-9]+/, "#", sig)
-        if (dcount > 0 && sig != dsig) flush_diag()
-        if (dcount == 0) { dsig = sig }
-        dcount++
-        if (dcount <= 4) dbuf[dcount] = s
-        dlast = s
-    }
-    function flush_diag(   i) {
-        if (dcount == 0) return
-        flush_hidden()
-        if (dcount <= 4) {
-            for (i = 1; i <= dcount; i++) out(dbuf[i])
-        } else {
-            out(dbuf[1])
-            clear_status()
-            printf "   [%d similar lines]\n", dcount - 2
-            fflush()
-            out(dlast)
-        }
-        dcount = 0
-    }
-    /^[[:space:]]*[0-9]+ \|/ { hide(); next }
-    /^[[:space:]]*\|[[:space:]]*[\^~]/ { hide(); next }
-    /^(In file included from|[^ ]+: In (member function|function|instantiation|file included)|[^ ]+:[0-9]+: In (member function|function|instantiation|file included))/{ hide(); next }
-    /^\[[0-9]+\/[0-9]+\]/ {
-        steps++; last = $0
-        if (tty) { show_status(); next }
-        if (steps == 1 || steps % 10 == 0) { flush_diag(); out($0) }
-        else hide()
-        next
-    }
-    /^Building \.\.\./ {
-        mods++; last = $0
-        if (tty) { show_status(); next }
-        if (mods == 1 || mods % 25 == 0) { flush_diag(); out($0) }
-        else hide()
-        next
-    }
-    /^[[:space:]]*(Region (Name|Size)|Generate Region)/ { hide(); next }
-    /^(Generating|Fd) / { hide(); next }
-    /^#+$/ { hide(); next }
-    /^make(\[[0-9]+\])?: / { hide(); next }
-    /^lto-wrapper: note:/ { hide(); next }
-    /: note: this is the location of the previous definition/ { hide(); next }
-    # dxvk: the same macro pair repeated across d3d8/d3d9 headers
-    /warning: ".*" redefined/ { redefn++; if (redefn == 1) redefline = $0; next }
-    /^(Antlr parser generator|dlg  Version|Intel ACPI|ASL\+ Optimizing|ASL Input:|AML Output:|Copyright \(c\)|AmlToC )/ { hide(); next }
-    # linker and lto chatter: one representative plus a total per phase
-    /^(\/usr\/bin\/)?ld: .*warning:/ { ldn++; if (ldn == 1) ldline = $0; next }
-    /^lto-wrapper: warning:/ { lton++; if (lton == 1) ltoline = $0; next }
-    # meson probes: keep failures, collapse the long tail of YES
-    /^(Checking for|Run-time dependency|Program |Compiler for |Library |Header |Found |Dependency )/ {
-        if ($0 ~ /(: NO|not found|NO$)/) { diag($0); next }
-        hide(); next
-    }
-    {
-        if ($0 ~ /^[[:space:]]*$/) next
-        cmd = $1
-        if (cmd ~ /=/) cmd = $2
-        gsub(/"/, "", cmd)
-        sub(/.*\//, "", cmd)
-        if (cmd in noisy) { hide(); next }
-    }
-    /(error:|warning:|[Ee]rror [0-9]|FAILED|Failed to|fatal:|undefined reference|not found|Error )/ {
-        diag($0); next
-    }
-    { flush_diag(); out($0) }
-    END {
-        clear_status()
-        flush_diag()
-        if (ldn > 0) {
-            print ldline
-            if (ldn > 1) printf "   [%d similar linker warnings]\n", ldn - 1
-        }
-        if (lton > 0) {
-            print ltoline
-            if (lton > 1) printf "   [%d similar lto-wrapper warnings]\n", lton - 1
-        }
-        if (redefn > 0) {
-            print redefline
-            if (redefn > 1) printf "   [%d similar macro redefinition warnings]\n", redefn - 1
-        }
-        flush_hidden()
-        clear_status()
-    }
-    '
-}
+filter_output() {
+    # Usage: command | filter_output
+    # Collapses consecutive lines sharing the same leading prefix.
+    # Output format: first_line \n [... N collapsed] last_line
+    local threshold="${FILTER_THRESHOLD:-4}"
+    local prefix_len="${FILTER_PREFIX_LEN:-12}"
+    local enabled="${FILTER_ENABLED:-1}"
+    [ "$enabled" = 1 ] || { cat; return; }
 
-build_run() {
-    # Usage: build_run LOG LABEL command [args...]
-    # The full output is always written to LOG. stream filters the terminal,
-    # quiet prints nothing, verbose passes everything through. A failed phase
-    # prints the last 60 log lines.
-    local log="$1" label="$2"; shift 2
-    local rc
-    mkdir -p "$(dirname "$log")"
-    : > "$log"
-    case "$OUTPUT_MODE" in
-        quiet)
-            "$@" > "$log" 2>&1
-            rc=$?
-            ;;
-        verbose)
-            "$@" 2>&1 | tee -a "$log"
-            rc=${PIPESTATUS[0]}
-            ;;
-        *)
-            "$@" 2>&1 | tee -a "$log" | build_filter "$label"
-            rc=${PIPESTATUS[0]}
-            ;;
-    esac
-    if [ "$rc" -ne 0 ]; then
-        printf '\n' >&2
-        warn "$label failed (log: $log)"
-        if grep -qiE 'error:|[Ee]rror [0-9]|FAILED|fatal|undefined reference|not found' "$log" 2>/dev/null; then
-            printf '%s\n' "--- errors from the log ---" >&2
-            grep -inE 'error:|[Ee]rror [0-9]|FAILED|fatal|undefined reference|not found' "$log" | tail -n 20 >&2
+    local line prefix count=0 last_prefix="" group=()
+    while IFS= read -r line; do
+        prefix="${line:0:prefix_len}"
+        if [ "$prefix" = "$last_prefix" ] && [ -n "$prefix" ]; then
+            count=$((count + 1))
+            group+=("$line")
+            continue
+        else
+            if [ "$count" -ge "$threshold" ] && [ ${#group[@]} -gt 0 ]; then
+                echo "${group[0]}"
+                echo "[... $((count - 1)) collapsed] ${group[-1]}"
+            elif [ "$count" -gt 0 ]; then
+                printf '%s\n' "${group[@]}"
+            fi
+            count=1
+            last_prefix="$prefix"
+            group=("$line")
         fi
-        printf '%s\n' "--- last 40 log lines ---" >&2
-        tail -n 40 "$log" >&2
+    done
+    if [ "$count" -ge "$threshold" ] && [ ${#group[@]} -gt 0 ]; then
+        echo "${group[0]}"
+        echo "[... $((count - 1)) collapsed] ${group[-1]}"
+    elif [ "$count" -gt 0 ]; then
+        printf '%s\n' "${group[@]}"
     fi
-    return "$rc"
 }
 
 usage() {
@@ -364,12 +219,11 @@ usage: ./install.sh [actions]
    --jobs=N                       parallel build jobs (default: nproc)
    --dxvk-tarball=FILE            use this dxvk-native tarball instead of building
    --dry-run                      resolve and report, change nothing
-   --verbose                      show unfiltered build output
-   --quiet                        write build output to the log only
    -h, --help
 
- Patch groups: see --list-patches.  Patch values accept both the manifest
- names (spice-virgl) and the compact menu names (spicevirgl).
+ Patch groups: see --list-patches.  Patch values are the flag names shown
+ in the TUI (spicevirgl, gtkegl, flexresize, vmvga, pcimenu, usbmenu,
+ usbcache, reparent, nosplash, nomessage).
 EOF
 }
 
@@ -389,60 +243,102 @@ conf_get() {
 
 ver_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }
 
-manifest_rows() {
-    grep -vE '^[[:space:]]*(#|$)' "$MANIFEST"
+# Discover all patches for an engine by scanning patches/<engine>/ for
+# *.patch and *.sh files and reading their VMM_* metadata comments.
+# Output lines: FLAG|NAME|DESC|DEPS|TICK   (TICK = yes means ticked by default)
+discover_patches() {
+    local engine="${1:-}" dir="$DIR/patches/$engine" f
+    local flag name desc deps tick line
+    for f in "$dir"/*.patch "$dir"/*.sh; do
+        [ -e "$f" ] || continue
+        flag=""; name=""; desc=""; deps="-"; tick="no"
+        while IFS= read -r line; do
+            case "$line" in
+                "# VMM_FLAG:"*) flag="${line#*VMM_FLAG:}"; flag="${flag# }" ;;
+                "# VMM_NAME:"*) name="${line#*VMM_NAME:}"; name="${name# }" ;;
+                "# VMM_DESC:"*) desc="${line#*VMM_DESC:}"; desc="${desc# }" ;;
+                "# VMM_DEPS:"*) deps="${line#*VMM_DEPS:}"; deps="${deps# }" ;;
+                "# VMM_TICK:"*) tick="${line#*VMM_TICK:}"; tick="${tick# }" ;;
+            esac
+        done < "$f"
+        [ -n "$flag" ] || continue
+        printf '%s|%s|%s|%s|%s\n' "$flag" "$name" "$desc" "$deps" "$tick"
+    done | sort -t'|' -k1,1
+}
+
+# Return the comma-separated list of patches flagged VMM_TICK=yes for an engine.
+default_groups() {
+    discover_patches "$1" | awk -F'|' '$5=="yes" {print $1}' | paste -sd,
 }
 
 list_patches() {
-    printf '%-14s %-12s %-10s %-9s %s\n' ENGINE GROUP DEPENDS STATUS DESCRIPTION
-    manifest_rows | while IFS=$'\t' read -r eng name dep status desc; do
-        printf '%-14s %-12s %-10s %-9s %s\n' "$eng" "$name" "$dep" "$status" "$desc"
+    printf '%-14s %-12s %-10s %-9s %-6s %s\n' ENGINE FLAG DEPENDS TICK NAME DESCRIPTION
+    for engine in qemu virt-manager ovmf; do
+        discover_patches "$engine" | while IFS='|' read -r flag name desc deps tick; do
+            printf '%-14s %-12s %-10s %-9s %-6s %s\n' "$engine" "$flag" "$deps" "$tick" "$name" "$desc"
+        done
     done
 }
 
 groups_for() {
-    manifest_rows | awk -F'\t' -v e="$1" '$1==e && $4=="feature" {print $2}'
+    discover_patches "$1" | cut -d'|' -f1
+}
+
+# Resolve a flag to its metadata fields. Sets REPLY to "NAME|DESC|DEPS|TICK".
+patch_meta() {
+    local engine="$1" flag="$2"
+    REPLY=""
+    discover_patches "$engine" | while IFS='|' read -r f n d dp tk; do
+        if [ "$f" = "$flag" ]; then
+            printf '%s|%s|%s|%s' "$n" "$d" "$dp" "$tk"
+            return
+        fi
+    done > /tmp/opencode/patch_meta_$$
+    REPLY="$(cat /tmp/opencode/patch_meta_$$ 2>/dev/null)"
+    rm -f /tmp/opencode/patch_meta_$$
 }
 
 validate_selection() {
     local engine="$1" sel="$2"
-    local known
+    local known g dep d
     known=" $(groups_for "$engine" | tr '\n' ' ') "
-    local g dep d
     for g in $(echo "$sel" | tr ',' ' '); do
-        case "$known" in
+        [ -n "$g" ] || continue
+        case " $known " in
             *" $g "*) ;;
-            *) die "unknown $engine group '$g' (see --list-patches)" ;;
+            *) die "unknown $engine flag '$g' (see --list-patches)" ;;
         esac
     done
     for g in $(echo "$sel" | tr ',' ' '); do
-        dep=$(manifest_rows | awk -F'\t' -v e="$engine" -v n="$g" '$1==e && $2==n {print $3}')
-        [ "$dep" = "-" ] && continue
-        for d in $(echo "$dep" | tr ',' ' '); do
+        [ -n "$g" ] || continue
+        deps=$(discover_patches "$engine" | awk -F'|' -v g="$g" '$1==g {print $4}')
+        [ "$deps" = "-" ] && continue
+        oldifs="$IFS"
+        IFS=','
+        for d in $deps; do
+            [ -n "$d" ] || continue
             case " $(echo "$sel" | tr ',' ' ') " in
                 *" $d "*) ;;
                 *) die "$engine/$g requires $engine/$d" ;;
             esac
         done
+        IFS="$oldifs"
     done
 }
 
-# Map a menu/flag patch value to the manifest group name.
+# Map a --patch flag value to the canonical flag name (validates existence).
 map_group() {
-    case "$1:$2" in
-        qemu:vmvga) REPLY=vmvga ;;
-        qemu:spicevirgl|qemu:spice-virgl) REPLY=spice-virgl ;;
-        qemu:gtkegl|qemu:gtk-egl) REPLY=gtk-egl ;;
-        qemu:flexresize|qemu:resolution) REPLY=resolution ;;
-        virt-manager:reparent) REPLY=reparent ;;
-        virt-manager:pcimenu|virt-manager:pci-menu) REPLY=pci-menu ;;
-        virt-manager:usbmenu|virt-manager:usb-menu) REPLY=usb-menu ;;
-        virt-manager:usbcache|virt-manager:usb-cache) REPLY=usb-cache ;;
-        ovmf:logo|ovmf:nosplash) REPLY=logo ;;
-        ovmf:bds|ovmf:nomessage) REPLY=bds ;;
-        *:none|*:|"") REPLY="" ;;
-        *) die "unknown $1 patch group '$2' (see --list-patches)" ;;
-    esac
+    local engine="$1" flag="$2"
+    REPLY=""
+    discover_patches "$engine" | while IFS='|' read -r f n d dp; do
+        if [ "$f" = "$flag" ]; then
+            printf '%s' "$flag"
+            return
+        fi
+    done > /tmp/opencode/map_group_$$
+    REPLY="$(cat /tmp/opencode/map_group_$$ 2>/dev/null)"
+    rm -f /tmp/opencode/map_group_$$
+    [ -n "$REPLY" ] || die "unknown $engine patch flag '$flag' (see --list-patches)"
 }
 
 assign_groups() {
@@ -456,12 +352,6 @@ assign_groups() {
         out="${out:+$out,}$REPLY"
     done
     printf -v "$var" '%s' "$out"
-}
-
-default_groups() {
-    case "$1" in
-        qemu|virt-manager|ovmf) groups_for "$1" | paste -sd, ;;
-    esac
 }
 
 while [ $# -gt 0 ]; do
@@ -527,8 +417,6 @@ while [ $# -gt 0 ]; do
         --jobs=*) jobs="${1#*=}"; shift ;;
         --dxvk-tarball=*) dxvk_tarball="${1#*=}"; shift ;;
         --dry-run) dry_run=1; shift ;;
-        --verbose) OUTPUT_MODE=verbose; shift ;;
-        --quiet) OUTPUT_MODE=quiet; shift ;;
         *) die "unknown option '$1' (see --help)" ;;
     esac
 done
@@ -646,26 +534,30 @@ if [ "$dry_run" = 1 ]; then
     [ -n "$clean_mode" ] &&
         note "dry run: would clean $clean_mode after any build"
     case ",$qemu_groups," in
-        *,spice-virgl,*) [ -f "$DIR/patches/qemu/0001-spice-virgl.patch" ] ||
-            die "missing patches/qemu/0001-spice-virgl.patch" ;;
+        *,spicevirgl,*) [ -f "$DIR/patches/qemu/spicevirgl.patch" ] ||
+            die "missing patches/qemu/spicevirgl.patch" ;;
     esac
     case ",$qemu_groups," in
-        *,resolution,*) [ -f "$DIR/patches/qemu/0002-resolution.patch" ] ||
-            die "missing patches/qemu/0002-resolution.patch" ;;
+        *,flexresize,*) [ -f "$DIR/patches/qemu/flexresize.patch" ] ||
+            die "missing patches/qemu/flexresize.patch" ;;
     esac
     case ",$qemu_groups," in
-        *,gtk-egl,*) [ -f "$DIR/patches/qemu/0003-gtk-egl.patch" ] ||
-            die "missing patches/qemu/0003-gtk-egl.patch" ;;
+        *,gtkegl,*) [ -f "$DIR/patches/qemu/gtkegl.patch" ] ||
+            die "missing patches/qemu/gtkegl.patch" ;;
+    esac
+    case ",$qemu_groups," in
+        *,vmvga,*) [ -x "$DIR/patches/qemu/vmvga.sh" ] ||
+            die "missing patches/qemu/vmvga.sh" ;;
     esac
     for g in $(echo "$vm_groups" | tr ',' ' '); do
-        ls "$DIR"/patches/virt-manager/*-"$g".patch >/dev/null 2>&1 ||
+        [ -f "$DIR/patches/virt-manager/$g.patch" ] ||
             die "missing virt-manager patch for $g"
     done
     for g in $(echo "$ovmf_groups" | tr ',' ' '); do
         case "$g" in
-            logo) ;;  # blanked in place from the upstream edk2 image
-            bds) [ -f "$DIR/patches/ovmf/0001-failure-only.patch" ] ||
-                die "missing patches/ovmf/0001-failure-only.patch" ;;
+            nosplash) ;;  # blanked in place from the upstream edk2 image
+            nomessage) [ -f "$DIR/patches/ovmf/nomessage.patch" ] ||
+                die "missing patches/ovmf/nomessage.patch" ;;
         esac
     done
     [ -n "$qemu_file" ] || die "qemu lock_file missing (use --update)"
@@ -821,46 +713,11 @@ menu_order() {
     printf '%s' "$out"
 }
 
-menu_qemu_display() {
-    local out="" p
-    local IFS=,
-    for p in $1; do
-        case "$p" in
-            spice-virgl) p=spicevirgl ;;
-            gtk-egl) p=gtkegl ;;
-            resolution) p=flexresize ;;
-        esac
-        out="${out:+$out,}$p"
-    done
-    printf '%s' "$out"
-}
+menu_qemu_display() { printf '%s' "$1"; }
 
-menu_vm_display() {
-    local out="" p
-    local IFS=,
-    for p in $1; do
-        case "$p" in
-            pci-menu) p=pcimenu ;;
-            usb-menu) p=usbmenu ;;
-            usb-cache) p=usbcache ;;
-        esac
-        out="${out:+$out,}$p"
-    done
-    printf '%s' "$out"
-}
+menu_vm_display()   { printf '%s' "$1"; }
 
-menu_ovmf_display() {
-    local out="" p
-    local IFS=,
-    for p in $1; do
-        case "$p" in
-            logo) p=nosplash ;;
-            bds) p=nomessage ;;
-        esac
-        out="${out:+$out,}$p"
-    done
-    printf '%s' "$out"
-}
+menu_ovmf_display() { printf '%s' "$1"; }
 
 menu_short_path() {
     local p="$1" base dir
@@ -1058,66 +915,68 @@ menu_pages() {
     fi
 }
 
-menu_toggle_qemu_group() {
-    case "$1" in
-        vmvga)
-            if menu_list_has "$qemu_groups" vmvga; then
-                qemu_groups=$(menu_list_del "$qemu_groups" vmvga)
-                qemu_groups=$(menu_list_del "$qemu_groups" resolution)
-            else
-                qemu_groups=$(menu_list_add "$qemu_groups" vmvga)
-            fi ;;
-        resolution)
-            if menu_list_has "$qemu_groups" resolution; then
-                qemu_groups=$(menu_list_del "$qemu_groups" resolution)
-            else
-                qemu_groups=$(menu_list_add "$qemu_groups" resolution)
-                qemu_groups=$(menu_list_add "$qemu_groups" vmvga)
-            fi ;;
-        spice-virgl|gtk-egl)
-            if menu_list_has "$qemu_groups" "$1"; then
-                qemu_groups=$(menu_list_del "$qemu_groups" "$1")
-            else
-                qemu_groups=$(menu_list_add "$qemu_groups" "$1")
-            fi ;;
+menu_toggle_patch_group() {
+    local engine="$1" flag="$2"
+    local current groups_var
+    case "$engine" in
+        qemu)       current="$qemu_groups" ;;
+        virt-manager) current="$vm_groups" ;;
+        ovmf)       current="$ovmf_groups" ;;
+        *) return ;;
     esac
-    qemu_groups=$(menu_order "$qemu_groups" vmvga spice-virgl gtk-egl resolution)
-}
 
-menu_toggle_vm_group() {
-    case "$1" in
-        usb-menu)
-            if menu_list_has "$vm_groups" usb-menu; then
-                vm_groups=$(menu_list_del "$vm_groups" usb-menu)
-            else
-                vm_groups=$(menu_list_add "$vm_groups" usb-menu)
-                vm_groups=$(menu_list_add "$vm_groups" usb-cache)
-            fi ;;
-        usb-cache)
-            if menu_list_has "$vm_groups" usb-cache; then
-                vm_groups=$(menu_list_del "$vm_groups" usb-cache)
-                vm_groups=$(menu_list_del "$vm_groups" usb-menu)
-            else
-                vm_groups=$(menu_list_add "$vm_groups" usb-cache)
-            fi ;;
-        reparent|pci-menu)
-            if menu_list_has "$vm_groups" "$1"; then
-                vm_groups=$(menu_list_del "$vm_groups" "$1")
-            else
-                vm_groups=$(menu_list_add "$vm_groups" "$1")
-            fi ;;
-    esac
-    vm_groups=$(menu_order "$vm_groups" reparent pci-menu usb-menu usb-cache)
-}
-
-menu_toggle_ovmf_group() {
-    if menu_list_has "$ovmf_groups" "$1"; then
-        ovmf_groups=$(menu_list_del "$ovmf_groups" "$1")
+    if menu_list_has "$current" "$flag"; then
+        # Disabling: drop this flag and anything that lists it in DEPS
+        local newgroups="" g deps oldifs drop=0
+        for g in $(echo "$current" | tr ',' ' '); do
+            [ -n "$g" ] || continue
+            [ "$g" = "$flag" ] && continue
+            deps=$(discover_patches "$engine" | awk -F'|' -v n="$g" '$1==n {print $4}')
+            if [ "$deps" != "-" ]; then
+                oldifs="$IFS"; IFS=','; drop=0
+                for d in $deps; do
+                    [ -n "$d" ] || continue
+                    if [ "$d" = "$flag" ]; then drop=1; break; fi
+                done
+                IFS="$oldifs"
+                [ "$drop" = 1 ] && continue
+            fi
+            newgroups="${newgroups:+$newgroups,}$g"
+        done
+        case "$engine" in
+            qemu) qemu_groups="$newgroups" ;;
+            virt-manager) vm_groups="$newgroups" ;;
+            ovmf) ovmf_groups="$newgroups" ;;
+        esac
     else
-        ovmf_groups=$(menu_list_add "$ovmf_groups" "$1")
+        # Enabling: add this flag and all its DEPS
+        local addlist="$flag" deps oldifs d
+        deps=$(discover_patches "$engine" | awk -F'|' -v f="$flag" '$1==f {print $4}')
+        if [ "$deps" != "-" ]; then
+            oldifs="$IFS"; IFS=','
+            for d in $deps; do
+                [ -n "$d" ] || continue
+                addlist="$addlist,$d"
+            done
+            IFS="$oldifs"
+        fi
+        local combined="${current:+$current,}$addlist"
+        local deduped="" g
+        for g in $(echo "$combined" | tr ',' ' '); do
+            [ -n "$g" ] || continue
+            case " $deduped " in *" $g "*) ;; *) deduped="${deduped:+$deduped,}$g" ;; esac
+        done
+        case "$engine" in
+            qemu) qemu_groups="$deduped" ;;
+            virt-manager) vm_groups="$deduped" ;;
+            ovmf) ovmf_groups="$deduped" ;;
+        esac
     fi
-    ovmf_groups=$(menu_order "$ovmf_groups" logo bds)
 }
+
+menu_toggle_qemu_group()    { menu_toggle_patch_group qemu    "$1"; }
+menu_toggle_vm_group()      { menu_toggle_patch_group virt-manager "$1"; }
+menu_toggle_ovmf_group()    { menu_toggle_patch_group ovmf    "$1"; }
 
 menu_count() {
     [ -n "$1" ] || { printf '0'; return; }
@@ -1135,19 +994,23 @@ menu_status_item() {
 }
 
 menu_status_values() {
+    local q_total o_total v_total
+    q_total=$(discover_patches qemu | grep -c .)
+    o_total=$(discover_patches ovmf | grep -c .)
+    v_total=$(discover_patches virt-manager | grep -c .)
     case "$qemu_bin" in
-        compile) MENU_Q="compile ($(menu_count "$qemu_groups")/4)" ;;
+        compile) MENU_Q="compile ($(menu_count "$qemu_groups")/$q_total)" ;;
         link) MENU_Q=link ;;
         *) MENU_Q=skip ;;
     esac
     case "$ovmf_bin" in
-        compile) MENU_O="compile ($(menu_count "$ovmf_groups")/2)" ;;
+        compile) MENU_O="compile ($(menu_count "$ovmf_groups")/$o_total)" ;;
         link) MENU_O=link ;;
         pull) MENU_O=bundled ;;
         *) MENU_O=skip ;;
     esac
     case "$vm_bin" in
-        compile) MENU_V="compile ($(menu_count "$vm_groups")/4)" ;;
+        compile) MENU_V="compile ($(menu_count "$vm_groups")/$v_total)" ;;
         link) MENU_V=link ;;
         *) MENU_V=skip ;;
     esac
@@ -1163,18 +1026,18 @@ menu_status() {
     if [ "$compact" = 1 ]; then
         sep=' | '
         case "$qemu_bin" in
-            compile) q="c$(menu_count "$qemu_groups")/4" ;;
+            compile) q="c$(menu_count "$qemu_groups")/$(discover_patches qemu | grep -c .)" ;;
             link) q=link ;;
             *) q=skip ;;
         esac
         case "$ovmf_bin" in
-            compile) o="c$(menu_count "$ovmf_groups")/2" ;;
+            compile) o="c$(menu_count "$ovmf_groups")/$(discover_patches ovmf | grep -c .)" ;;
             link) o=link ;;
             pull) o=bundled ;;
             *) o=skip ;;
         esac
         case "$vm_bin" in
-            compile) v="c$(menu_count "$vm_groups")/4" ;;
+            compile) v="c$(menu_count "$vm_groups")/$(discover_patches virt-manager | grep -c .)" ;;
             link) v=link ;;
             *) v=skip ;;
         esac
@@ -1247,6 +1110,29 @@ menu_keys() {
     printf '\n'
 }
 
+# Render a dynamic patch subsection for an engine.
+# Reads patch metadata from patches/<engine>/ via discover_patches.
+# Populates MENU_KEY_TO_FLAG[letter]="engine|flag" for the key handler.
+menu_render_patches() {
+    local engine="$1" current="$2" opt="$3"
+    local patches count=0 idx=-1 letter letters="BCDEFGHIJKLMNOPQRSTUVWXYZ"
+    local flag name desc deps sel
+    patches=$(discover_patches "$engine")
+    count=$(echo "$patches" | grep -c .)
+    [ "$count" -gt 0 ] || return 0
+    menu_subsection "Patches ($(menu_count "$current")/$count)" "$opt"
+    MENU_KEY_TO_FLAG=()
+    while IFS='|' read -r flag name desc deps tick; do
+        [ -n "$flag" ] || continue
+        idx=$((idx + 1))
+        letter="${letters:$idx:1}"
+        MENU_KEY_TO_FLAG["$letter"]="${engine}|${flag}"
+        sel=0; menu_list_has "$current" "$flag" && sel=1
+        menu_row "[${letter}]" "$name" "$flag" "$(menu_check_mark "$sel")" "$sel"
+        menu_note "$sel" "$desc"
+    done <<< "$patches"
+}
+
 menu_render_qemu() {
     local sel
     menu_section "BUILD ITEMS | QEMU"
@@ -1275,19 +1161,7 @@ menu_render_qemu() {
     menu_note "$sel" "Install no QEMU; the launcher falls back to PATH."
 
     if [ "$qemu_bin" = compile ]; then
-        menu_subsection "Patches ($(menu_count "$qemu_groups")/4)" "--qemu:patch"
-        sel=0; menu_list_has "$qemu_groups" vmvga && sel=1
-        menu_row '[B]' "VMware SVGA 3D support" vmvga "$(menu_check_mark "$sel")" "$sel"
-        menu_note "$sel" "vmvga overlay for host-driven 3D in guests."
-        sel=0; menu_list_has "$qemu_groups" spice-virgl && sel=1
-        menu_row '[C]' "SPICE alongside a GL console" spicevirgl "$(menu_check_mark "$sel")" "$sel"
-        menu_note "$sel" "Keep SPICE channels usable while a GL console is active."
-        sel=0; menu_list_has "$qemu_groups" gtk-egl && sel=1
-        menu_row '[D]' "Re-blit and hidden-window guard" gtkegl "$(menu_check_mark "$sel")" "$sel"
-        menu_note "$sel" "Fix stale frames after window swaps and focus changes."
-        sel=0; menu_list_has "$qemu_groups" resolution && sel=1
-        menu_row '[E]' "Host-driven guest resolution" flexresize "$(menu_check_mark "$sel")" "$sel"
-        menu_note "$sel" "Resize the guest display from the host over vmport."
+        menu_render_patches qemu "$qemu_groups" --qemu:patch
     fi
 }
 
@@ -1329,13 +1203,7 @@ menu_render_ovmf() {
     menu_note "$sel" "Leave firmware handling to the host or domain XML."
 
     if [ "$ovmf_bin" = compile ]; then
-        menu_subsection "Patches ($(menu_count "$ovmf_groups")/2)" "--ovmf:patch"
-        sel=0; menu_list_has "$ovmf_groups" logo && sel=1
-        menu_row '[B]' "Blank TianoCore splash" nosplash "$(menu_check_mark "$sel")" "$sel"
-        menu_note "$sel" "Replace the logo with a blank 193x58 image."
-        sel=0; menu_list_has "$ovmf_groups" bds && sel=1
-        menu_row '[C]' "Failure-only BdsDxe messages" nomessage "$(menu_check_mark "$sel")" "$sel"
-        menu_note "$sel" "Print boot messages only when something fails."
+        menu_render_patches ovmf "$ovmf_groups" --ovmf:patch
     fi
 }
 
@@ -1367,19 +1235,7 @@ menu_render_vm() {
     menu_note "$sel" "Install no virt-manager; use the host application instead."
 
     if [ "$vm_bin" = compile ]; then
-        menu_subsection "Patches ($(menu_count "$vm_groups")/4)" "--virtmgr:patch"
-        sel=0; menu_list_has "$vm_groups" reparent && sel=1
-        menu_row '[B]' "X11/XWayland reparenting" reparent "$(menu_check_mark "$sel")" "$sel"
-        menu_note "$sel" "Embed the QEMU GTK window inside the virt-manager console."
-        sel=0; menu_list_has "$vm_groups" pci-menu && sel=1
-        menu_row '[C]' "PCIe hotplug submenu" pcimenu "$(menu_check_mark "$sel")" "$sel"
-        menu_note "$sel" "Curated PCI redirect submenu and device picker."
-        sel=0; menu_list_has "$vm_groups" usb-menu && sel=1
-        menu_row '[D]' "USB hotplug submenu" usbmenu "$(menu_check_mark "$sel")" "$sel"
-        menu_note "$sel" "USB redirect submenu; pulls in the device cache."
-        sel=0; menu_list_has "$vm_groups" usb-cache && sel=1
-        menu_row '[E]' "USB device cache" usbcache "$(menu_check_mark "$sel")" "$sel"
-        menu_note "$sel" "Work around the spice-gtk GI ownership bug."
+        menu_render_patches virt-manager "$vm_groups" --virtmgr:patch
     fi
 }
 
@@ -2001,24 +1857,44 @@ menu_handle() {
         1)
             case "$lk" in
                 a) menu_cycle_qemu ;;
-                b) [ "$qemu_bin" = compile ] && menu_toggle_qemu_group vmvga ;;
-                c) [ "$qemu_bin" = compile ] && menu_toggle_qemu_group spice-virgl ;;
-                d) [ "$qemu_bin" = compile ] && menu_toggle_qemu_group gtk-egl ;;
-                e) [ "$qemu_bin" = compile ] && menu_toggle_qemu_group resolution ;;
+                b|c|d|e)
+                    if [ "$qemu_bin" = compile ]; then
+                        entry="${MENU_KEY_TO_FLAG[$lk]:-}"
+                        [ -n "$entry" ] && {
+                            engine="${entry%%|*}"
+                            flag="${entry#*|}"
+                            [ "$engine" = qemu ] && menu_toggle_qemu_group "$flag"
+                        }
+                    fi
+                    ;;
             esac ;;
         2)
             case "$lk" in
                 a) menu_cycle_ovmf ;;
-                b) [ "$ovmf_bin" = compile ] && menu_toggle_ovmf_group logo ;;
-                c) [ "$ovmf_bin" = compile ] && menu_toggle_ovmf_group bds ;;
+                b|c)
+                    if [ "$ovmf_bin" = compile ]; then
+                        entry="${MENU_KEY_TO_FLAG[$lk]:-}"
+                        [ -n "$entry" ] && {
+                            engine="${entry%%|*}"
+                            flag="${entry#*|}"
+                            [ "$engine" = ovmf ] && menu_toggle_ovmf_group "$flag"
+                        }
+                    fi
+                    ;;
             esac ;;
         3)
             case "$lk" in
                 a) menu_cycle_vm ;;
-                b) [ "$vm_bin" = compile ] && menu_toggle_vm_group reparent ;;
-                c) [ "$vm_bin" = compile ] && menu_toggle_vm_group pci-menu ;;
-                d) [ "$vm_bin" = compile ] && menu_toggle_vm_group usb-menu ;;
-                e) [ "$vm_bin" = compile ] && menu_toggle_vm_group usb-cache ;;
+                b|c|d|e)
+                    if [ "$vm_bin" = compile ]; then
+                        entry="${MENU_KEY_TO_FLAG[$lk]:-}"
+                        [ -n "$entry" ] && {
+                            engine="${entry%%|*}"
+                            flag="${entry#*|}"
+                            [ "$engine" = virt-manager ] && menu_toggle_vm_group "$flag"
+                        }
+                    fi
+                    ;;
             esac ;;
         4)
             case "$lk" in
@@ -2070,9 +1946,9 @@ menu_prepare() {
         vm_groups=$(default_groups virt-manager)
     [ "$ovmf_bin" = compile ] && [ "$ovmf_groups_given" = 0 ] &&
         ovmf_groups=$(default_groups ovmf)
-    qemu_groups=$(menu_order "$qemu_groups" vmvga spice-virgl gtk-egl resolution)
-    vm_groups=$(menu_order "$vm_groups" reparent pci-menu usb-menu usb-cache)
-    ovmf_groups=$(menu_order "$ovmf_groups" logo bds)
+    qemu_groups=$(menu_order "$qemu_groups" vmvga spicevirgl gtkegl flexresize)
+    vm_groups=$(menu_order "$vm_groups" reparent pcimenu usbmenu usbcache)
+    ovmf_groups=$(menu_order "$ovmf_groups" nosplash nomessage)
     [ -n "$qemu_link" ] ||
         qemu_link=$(command -v qemu-system-x86_64 2>/dev/null || true)
     [ -n "$vm_link" ] ||
@@ -2457,98 +2333,20 @@ fetch_virgl() {
     fi
 }
 
-# ---------------------------------------------------------------- dxvk-native
-
-dxvk_build() {
-    local ver="${dxvk_lock#v}" out="$DL/dxvk-native-${dxvk_lock#v}.tar.gz" src="$SRC/dxvk"
-    if [ -n "$dxvk_tarball" ]; then
-        [ -f "$dxvk_tarball" ] || die "no such tarball: $dxvk_tarball"
-        DXVK_TARBALL="$dxvk_tarball"
-        return 0
-    fi
-    if [ -f "$out" ]; then
-        DXVK_TARBALL="$out"
-        return 0
-    fi
-    if [ ! -d "$src/.git" ]; then
-        note "clone dxvk-native $dxvk_lock"
-        git clone --quiet --depth 1 --branch "$dxvk_lock" \
-            --recurse-submodules --shallow-submodules \
-            "$(conf_get dxvk-native url)" "$src" || die "dxvk clone failed"
-    fi
-    note "build dxvk-native $dxvk_lock"
-    _dxvk_package() {
-        ( cd "$src" && ./package-native.sh "$ver" "$BUILD/dxvk-out" --64-only )
-    }
-    build_run "$BUILD/logs/dxvk-native-build.log" "dxvk-native build" \
-        _dxvk_package || die "dxvk-native build failed"
-    cp "$BUILD/dxvk-out/dxvk-native-$ver.tar.gz" "$out" || die "dxvk package missing"
-    rm -rf "$BUILD/dxvk-out"
-    DXVK_TARBALL="$out"
-}
-
-# ---------------------------------------------------------------------- builds
-
-build_vm() {
-    local src="$SRC/virt-manager-$vm_lock" bdir="$BUILD/vm-build"
-    [ -d "$src" ] || die "missing virt-manager source (fetch failed)"
-    tools_apply_vm
-    # A build dir configured from a previous directory name cannot be
-    # reused after the tree moves; recreate it instead of failing.
-    if [ -f "$bdir/build.ninja" ]; then
-        if ! build_run "$BUILD/logs/virt-manager-setup.log" \
-                "virt-manager reconfigure" \
-                env CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
-                meson setup --reconfigure "$bdir" "$src" \
-                --prefix="$prefix" --buildtype=release; then
-            note "stale virt-manager build dir; recreating"
-            rm -rf "$bdir"
-        fi
-    fi
-    if [ ! -f "$bdir/build.ninja" ]; then
-        build_run "$BUILD/logs/virt-manager-setup.log" "virt-manager configure" \
-            env CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
-            meson setup "$bdir" "$src" \
-            --prefix="$prefix" --buildtype=release || return 1
-    fi
-    build_run "$BUILD/logs/virt-manager-build.log" "virt-manager build" \
-        ninja -C "$bdir" -j "$jobs" || return 1
-    build_run "$BUILD/logs/virt-manager-install.log" "virt-manager install" \
-        ninja -C "$bdir" install || return 1
-    install_vm_modules
-    note "virt-manager installed to $prefix"
-}
-
-install_vm_modules() {
-    local dest="$prefix/share/virt-manager/virtManager"
-    local mods="$DIR/patches/virt-manager/modules"
-    [ -d "$dest" ] || die "virt-manager install tree missing: $dest"
-    for g in $(echo "$enable_vm" | tr ',' ' '); do
-        case "$g" in
-            pci-menu) install -m 0644 "$mods/pci_redirect.py" "$dest/" ;;
-            usb-cache|usb-menu) install -m 0644 "$mods/usb_redirect.py" "$dest/" ;;
-            reparent) install -m 0644 "$mods/gtk_embed.py" "$dest/details/" ;;
-        esac
-    done
-}
-
-tools_apply_vm() {
-    local groups
-    groups=$(echo "$enable_vm" | tr ',' ' ')
-    # shellcheck disable=SC2086
-    "$DIR/tools/apply-patches.sh" "$SRC/virt-manager-$vm_lock" $groups
-}
+# ---------------------------------------------------------------- builds
 
 build_qemu() {
     [ -d "$SRC/qemu-$qemu_lock" ] || die "missing qemu source"
-    dxvk_build
+    DXVK_TARBALL="$("$DIR/tools/build-dxvk.sh" "$SRC/dxvk" "$dxvk_lock" \
+        "$BUILD" "$DL/dxvk-native-${dxvk_lock#v}.tar.gz" \
+        "${DXVK_URL:-}")" || die "dxvk-native build failed"
     export VMM_CFLAGS VMM_CXXFLAGS
     local log="$BUILD/logs/qemu-build.log"
+    mkdir -p "$(dirname "$log")"
     # shellcheck disable=SC2086
-    build_run "$log" "qemu build" \
-        env QEMU_GROUPS="$qemu_groups" \
-        "$DIR/tools/build-qemu.sh" "$prefix/qemu" "$SRC/qemu-$qemu_lock" \
-        "$SRC/qemu-vmvga" "$SRC/virglrenderer" "$DXVK_TARBALL" || return 1
+    QEMU_GROUPS="$qemu_groups" \
+        "$DIR/tools/build-qemu.sh" "$prefix/qemu" "$SRC/qemu-$qemu_lock" "$SRC/qemu-vmvga" \
+        "$SRC/virglrenderer" "$DXVK_TARBALL" 2>&1 | tee "$log" | filter_output
     note "qemu profile at $prefix/qemu"
 }
 
@@ -2558,10 +2356,9 @@ build_ovmf() {
     [ -d "$edk2/OvmfPkg" ] || die "edk2 snapshot missing from the QEMU tarball"
     export VMM_CFLAGS VMM_CXXFLAGS
     local log="$BUILD/logs/ovmf-build.log"
-    build_run "$log" "OVMF build" \
-        env OVMF_GROUPS="$ovmf_groups" VMM_OUTPUT="$OUTPUT_MODE" \
-        "$DIR/tools/build-ovmf.sh" "$edk2" "$BUILD/ovmf" ||
-        die "OVMF build failed (see $log)"
+    mkdir -p "$(dirname "$log")"
+    OVMF_GROUPS="$ovmf_groups" \
+        "$DIR/tools/build-ovmf.sh" "$edk2" "$BUILD/ovmf" 2>&1 | tee "$log" | filter_output || die "OVMF build failed"
 }
 
 # ------------------------------------------------------------------- launchers
@@ -2626,6 +2423,13 @@ install_launchers() {
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="$DIR"
+# When launch.sh is copied to the install root (filesystems without symlink
+# support), the real prefix lives alongside it; cd into it so relative
+# profile/config paths and the desktop Exec= rewrite resolve correctly.
+if [ -d "$DIR/prefix" ]; then
+    cd "$DIR/prefix" || exit 1
+    PREFIX="$(pwd)"
+fi
 QEMU="$PREFIX/qemu"
 
 [ -f "$PREFIX/profile.conf" ] && . "$PREFIX/profile.conf"
@@ -2768,7 +2572,7 @@ front_link() {
 ensure_front_links() {
     [ "$ROOT" = "$DIR" ] && return 0
     [ -x "$prefix/launch.sh" ] || return 0
-    front_link "prefix/launch.sh" "$ROOT/launch.sh"
+    front_link "$prefix/launch.sh" "$ROOT/launch.sh"
 }
 
 install_desktop_item() {
@@ -3068,7 +2872,16 @@ fi
 
 if [ "$vm_bin" = compile ]; then
     fetch_vm
-    build_vm || die "virt-manager build failed"
+    vm_groups_args=()
+    vm_ifs="$IFS"
+    IFS=','
+    for g in $enable_vm; do
+        [ -n "$g" ] && vm_groups_args+=("$g")
+    done
+    IFS="$vm_ifs"
+    "$DIR/tools/build-vm.sh" "$SRC/virt-manager-$vm_lock" "$BUILD/vm-build" \
+        "$prefix" "$jobs" "${vm_groups_args[@]}" ||
+        die "virt-manager build failed"
 fi
 
 # QEMU sources also carry roms/edk2, so OVMF compilation can run without a
