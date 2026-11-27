@@ -634,8 +634,10 @@ for check in "virt-manager:${vm_lock#v}" "qemu:$qemu_lock" "dxvk-native:${dxvk_l
     ver_ge "$got" "$floor" || die "$eng: resolved $got is below floor $floor"
 done
 
-note "prefix: $prefix"
-note "locks: virt-manager $vm_lock, qemu $qemu_lock, vmvga ${vmvga_lock%????????????????????????}, virgl ${virgl_lock%????????????????????????}, dxvk $dxvk_lock"
+if [ "$dry_run" = 1 ]; then
+    note "prefix: $prefix"
+    note "locks: virt-manager $vm_lock, qemu $qemu_lock, vmvga ${vmvga_lock%????????????????????????}, virgl ${virgl_lock%????????????????????????}, dxvk $dxvk_lock"
+fi
 [ -n "$enable_vm" ] && note "virt-manager groups: $enable_vm"
 [ -n "$enable_qemu" ] && note "qemu groups: $enable_qemu ($qemu_mode)"
 [ "$install_deps" = 1 ] && note "dependencies: requested"
@@ -941,7 +943,7 @@ menu_keys() {
     if [ "$key" != review ]; then
         if [ "$key" = host ] && menu_build_blocked; then range=A; fi
         printf '%s[%s]%s%s%s' "$c_bold$c_info" "$range" "$c_reset" \
-            "$c_muted" ' Select option'
+            "$c_text" ' Select option'
         printf '    '
     fi
     if [ "$menu_mode" = link ]; then
@@ -1706,6 +1708,8 @@ install_launchers() {
     ensure_front_links
     install -m 0755 "$DIR/share/bin/vmm-qemu" "$prefix/bin/vmm-qemu"
     install -m 0755 "$DIR/share/bin/vmm-define" "$prefix/bin/vmm-define"
+    mkdir -p "$prefix/share/icons"
+    install -m 0644 "$DIR/share/icons/vmm.png" "$prefix/share/icons/vmm.png"
     build_embed_shim
     if [ "$vm_bin" = link ]; then
         note "linking virt-manager from $vm_link"
