@@ -11,7 +11,7 @@
 # moved tree keeps working.
 #
 # Usage:
-#   vmm-render --profile FILE --prefix DIR [--write DIR] [--define] [--list]
+#   vmm-define --profile FILE --prefix DIR [--write DIR] [--define] [--list]
 #
 #   --write DIR   also write each rendered domain as DIR/<template>.xml
 #   --define      define each rendered domain with virsh, fixing name/uuid
@@ -28,9 +28,9 @@ DEFINE=0
 SYNC=0
 LIST=0
 
-die() { printf 'vmm-render: %s\n' "$*" >&2; exit 1; }
-warn() { printf 'vmm-render: %s\n' "$*" >&2; }
-note() { printf 'vmm-render: %s\n' "$*"; }
+die() { printf 'vmm-define: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'vmm-define: %s\n' "$*" >&2; }
+note() { printf 'vmm-define: %s\n' "$*"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -46,7 +46,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$PREFIX" ]; then
-    # Installed at $PREFIX/bin/vmm-render.
+    # Installed at $PREFIX/bin/vmm-define.
     PREFIX="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fi
 [ -n "$PROFILE" ] || PROFILE="$PREFIX/profile.conf"
@@ -78,7 +78,7 @@ save_state() {
         warn "cannot write $STATE_FILE"
 }
 
-tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vmm-render.XXXXXX") || die "mktemp failed"
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vmm-define.XXXXXX") || die "mktemp failed"
 trap 'rm -rf "$tmpdir"' EXIT
 
 # Per-field state in profile.conf, so sync can honour the three-way rule:
@@ -180,6 +180,7 @@ xml_get() {
     case "$key" in
         NAME)       sed -n "s|.*<name>\([^<]*\)</name>.*|\1|p" "$file" | head -1 ;;
         UUID)       sed -n "s|.*<uuid>\([^<]*\)</uuid>.*|\1|p" "$file" | head -1 ;;
+        VCPUS)      sed -n "s|.*<vcpu[^>]*>\([^<]*\)</vcpu>.*|\1|p" "$file" | head -1 ;;
         MAXIMUMMEM) sed -n "s|.*<memory[^>]*>\([^<]*\)</memory>.*|\1|p" "$file" | head -1 ;;
         CURRENTMEM) sed -n "s|.*<currentMemory[^>]*>\([^<]*\)</currentMemory>.*|\1|p" "$file" | head -1 ;;
         EMULATOR)   sed -n "s|.*<emulator>\([^<]*\)</emulator>.*|\1|p" "$file" | head -1 ;;
@@ -244,7 +245,7 @@ sync_one() {
         pairs+=("$p")
     }
 
-    for key in NAME MAXIMUMMEM CURRENTMEM EMULATOR OVMF_CODE OVMF_VARS \
+    for key in NAME MAXIMUMMEM CURRENTMEM VCPUS EMULATOR OVMF_CODE OVMF_VARS \
                OVMF_NVRAM NETWORK_TYPE NETWORK MAC DISK; do
         [ "${PSTATE[$fn.$key]:-}" = active ] || continue
         cur=${!key:-}
@@ -253,6 +254,8 @@ sync_one() {
                 NAME)       add_pair "$key" "s|<name>[^<]*</name>|<name>$cur</name>|" ;;
                 MAXIMUMMEM) add_pair "$key" "s|<memory unit='KiB'>[^<]*</memory>|<memory unit='KiB'>$cur</memory>|" ;;
                 CURRENTMEM) add_pair "$key" "s|<currentMemory unit='KiB'>[^<]*</currentMemory>|<currentMemory unit='KiB'>$cur</currentMemory>|" ;;
+                VCPUS) add_pair "$key" "s|<vcpu placement='static'>[^<]*</vcpu>|<vcpu placement='static'>$cur</vcpu>|"
+                       add_pair "$key" "s| cores='[0-9]*'| cores='$cur'|" ;;
                 EMULATOR)   add_pair "$key" "s|<emulator>[^<]*</emulator>|<emulator>$cur</emulator>|" ;;
                 OVMF_CODE)  add_pair "$key" "s|<loader[^>]*>[^<]*</loader>|<loader readonly='yes' secure='yes' type='pflash' format='raw'>$cur</loader>|" ;;
                 OVMF_VARS)  add_pair "$key" "s|template='[^']*' |template='$cur' |" ;;
@@ -398,6 +401,7 @@ render_one() {
             UUID) val=${UUID:-} ;;
             NAME) val=${NAME:-} ;;
             DISK) val=${DISK:-} ;;
+            MAC) val=${MAC:-} ;;
             NETWORK) val=${NETWORK:-default} ;;
             NETWORK_TYPE) val=${NETWORK_TYPE:-network} ;;
             NETWORK_ATTR) if [ "${NETWORK_TYPE:-network}" = bridge ]; then
@@ -406,7 +410,8 @@ render_one() {
             *) if [ -n "${!tok+x}" ]; then val=${!tok}; else continue; fi ;;
         esac
         if [ -z "$val" ]; then
-            [ "$tok" = DISK ] || warn "$fn: @$tok@ is empty and has no filler; left in place"
+            [ "$tok" = DISK ] || [ "$tok" = MAC ] ||
+                warn "$fn: @$tok@ is empty and has no filler; left in place"
         else
             VALS[$tok]=$val
         fi
@@ -427,6 +432,9 @@ render_one() {
         esac
         [ "${skip_disk:-0}" = 1 ] && continue
         [ "${skip_nic:-0}" = 1 ] && continue
+        case "$line" in
+            *'@MAC@'*) [ -z "${MAC:-}" ] && continue ;;
+        esac
         for tok in "${!VALS[@]}"; do
             line=${line//@$tok@/${VALS[$tok]}}
         done
