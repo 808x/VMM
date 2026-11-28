@@ -243,3 +243,106 @@ vmm_logwin_stream() (
     done
     cleanup
 )
+
+# Extract a tarball, falling back to plain files when the filesystem cannot
+# create symlinks (NTFS/SMB mounts).  The fallback writes symlink targets as
+# text files and preserves regular-file modes.
+#   vmm_extract_tar ARCHIVE DEST [STRIP_COMPONENTS]
+vmm_extract_tar() {
+    local tb="$1" dest="$2" strip="${3:-0}" err trc
+    local probe="$dest/.vmm-symlink-probe.$$" symlinks_ok=1
+    if ln -s vmm-target "$probe" 2>/dev/null; then
+        rm -f "$probe"
+    else
+        symlinks_ok=0
+        rm -f "$probe" 2>/dev/null || true
+    fi
+    err="$(mktemp "${TMPDIR:-/tmp}/vmm-tar.XXXXXX")" || return 1
+    if [ "$symlinks_ok" = 1 ] && [ "${VMM_FORCE_TAR_FALLBACK:-0}" != 1 ]; then
+        if tar -xf "$tb" -C "$dest" --strip-components="$strip" 2>"$err"; then
+            rm -f "$err"
+            return 0
+        fi
+        if ! grep -qiE 'symlink|operation not supported|not supported' "$err"; then
+            cat "$err" >&2
+            rm -f "$err"
+            return 1
+        fi
+    fi
+    rm -f "$err"
+    printf -- '-- tar: symlinks unsupported; extracting with plain-file fallback\n' >&2
+    local links
+    links="$(mktemp "${TMPDIR:-/tmp}/vmm-links.XXXXXX")" || return 1
+    python3 - "$tb" "$links" <<'PYLINKS' || { rm -f "$links"; return 1; }
+import sys, tarfile
+archive, out = sys.argv[1:3]
+with tarfile.open(archive) as tf, open(out, 'w') as f:
+    for m in tf.getmembers():
+        if m.issym() or m.islnk():
+            f.write('%s\t%s\n' % (m.name, m.linkname or ''))
+PYLINKS
+    # tar does the bulk extraction; only the few symlinks need special care.
+    local -a args=(-xf "$tb" -C "$dest" "--strip-components=$strip")
+    while IFS=$'\t' read -r name target; do
+        [ -n "$name" ] && args+=("--exclude=$name")
+    done < "$links"
+    tar -v "${args[@]}" 2>&1 |
+        awk '{ n++; if (n % 1000 == 0) printf "\r  extracting %d entries", n > "/dev/stderr" }
+             END { if (n) printf "\n" > "/dev/stderr" }'
+    trc=${PIPESTATUS[0]}
+    [ "$trc" = 0 ] || { rm -f "$links"; return "$trc"; }
+    python3 - "$tb" "$dest" "$strip" "$links" <<'PYFALLBACK' || { rm -f "$links"; return 1; }
+import os, sys, tarfile
+archive, dest, strip, linkfile = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+tf = tarfile.open(archive)
+with open(linkfile) as f:
+    for line in f:
+        name, _, link = line.rstrip('\n').partition('\t')
+        parts = name.split('/')
+        if len(parts) <= strip:
+            continue
+        out = os.path.join(dest, *parts[strip:])
+        parent = os.path.dirname(out)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        resolved = link
+        if '/' in name:
+            resolved = os.path.normpath(os.path.join(name.rsplit('/', 1)[0], link))
+        source = None
+        try:
+            source = tf.getmember(resolved)
+        except KeyError:
+            try:
+                source = tf.getmember(link)
+            except KeyError:
+                pass
+        if source and source.isfile():
+            with open(out, 'wb') as dst:
+                dst.write(tf.extractfile(source).read())
+        else:
+            with open(out, 'w') as dst:
+                dst.write((link or '') + '\n')
+        os.chmod(out, 0o644)
+PYFALLBACK
+    rm -f "$links"
+}
+
+# Create a symlink, or copy the target when the filesystem refuses symlinks
+# (SMB2/NTFS mounts).  Relative targets are resolved against the link's dir.
+vmm_link_or_copy() {
+    local target="$1" link="$2" resolved dir
+    [ -L "$link" ] && rm -f "$link"
+    if ln -sfn -- "$target" "$link" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$link" 2>/dev/null || true
+    case "$target" in
+        /*) resolved="$target" ;;
+        *)  dir=${link%/*}; [ -n "$dir" ] || dir=.; resolved="$dir/$target" ;;
+    esac
+    if [ -d "$resolved" ]; then
+        cp -a "$resolved" "$link" || return 1
+    else
+        cp -f "$resolved" "$link" || return 1
+    fi
+}

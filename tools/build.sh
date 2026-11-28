@@ -68,8 +68,6 @@ OVMF_VARS_PATHS=(
 
 # ---------------------------------------------------------------- metadata
 
-# Print the first value of KEY from the leading comment block of FILE.
-
 # Print every value of KEY from the leading comment block of FILE.
 patch_list_field() {
     local file="$1" key="$2" line val
@@ -116,7 +114,7 @@ unit_bool() {
 unit_scan_page() {
     local kind="$1" page="$2" root="$3"
     local dir="$root/$page" f flag name desc hpage deps tick post sudo rel
-    local -A seen=() emitted=() emitted=()
+    local -A seen=()
     [ -n "$page" ] || die "unit_scan_page: empty page"
     [ -d "$dir" ] || return 0
     while IFS= read -r f; do
@@ -342,7 +340,6 @@ patch_apply() {
     local eng="${1:-}" tree="${2:-}"; shift 2 || true
     local -a flags=()
     local g rel file skey src
-    local line
     while IFS= read -r g; do
         [ -n "$g" ] && flags+=("$g")
     done < <(patch_resolve "$eng" "$@")
@@ -605,7 +602,7 @@ do_qemu() {
     # libraries here (local GCC build vs the vendored prebuilt one).
     rm -rf "$stage"
     mkdir -p "$stage"
-    tar -xzf "$dxvk" -C "$stage"
+    vmm_extract_tar "$dxvk" "$stage" 0
     note "runtime libs"
     mkdir -p "$VMM_PREFIX/lib" "$VMM_PREFIX/libexec"
     cp -a "$vprefix"/lib/x86_64-linux-gnu/libvirglrenderer.so* "$VMM_PREFIX/lib/"
@@ -643,7 +640,7 @@ do_vm() {
 
     if [ -f "$build_dir/build.ninja" ]; then
         if ! meson setup --reconfigure "$build_dir" "$src" \
-                --prefix="$VMM_PREFIX" --buildtype=release >/dev/null; then
+                --prefix="$VMM_PREFIX" --buildtype=release; then
             note "stale virt-manager build dir; recreating"
             rm -rf "$build_dir"
         fi
@@ -654,14 +651,10 @@ do_vm() {
             die "meson setup failed"
     fi
 
-    local log="$build_dir/build.log"
-    mkdir -p "$(dirname "$log")"
     CFLAGS="${VMM_CFLAGS:-}" CXXFLAGS="${VMM_CXXFLAGS:-}" \
-        ninja -C "$build_dir" -j "$jobs" 2>&1 | tee "$log" ||
-        die "ninja build failed"
+        ninja -C "$build_dir" -j "$jobs" || die "ninja build failed"
     CFLAGS="${VMM_CFLAGS:-}" CXXFLAGS="${VMM_CXXFLAGS:-}" \
-        ninja -C "$build_dir" install 2>&1 | tee -a "$log" ||
-        die "ninja install failed"
+        ninja -C "$build_dir" install || die "ninja install failed"
 
     patch_install_extra virt-manager "$patches"
     note "virt-manager installed to $VMM_PREFIX"
@@ -703,7 +696,7 @@ do_ovmf() {
         done
         EXTRA_OPTFLAGS="${EXTRA_OPTFLAGS:-} -Wno-error ${VMM_CFLAGS}"
         export EXTRA_OPTFLAGS
-        make -C "$bt" clean >/dev/null 2>&1 || true
+        make -C "$bt" clean || true
         CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
             make -C "$bt" -j "$jobs"
         : > "$stamp"
@@ -715,7 +708,7 @@ do_ovmf() {
     export PYTHON_COMMAND=python3
     set +u
     # shellcheck disable=SC1091
-    source ./edksetup.sh BaseTools >/dev/null
+    source ./edksetup.sh BaseTools
     set -u
     local tools_def="$src/Conf/tools_def.txt"
     if [ ! -f "$tools_def" ]; then
@@ -744,7 +737,8 @@ do_ovmf() {
         -D SECURE_BOOT_ENABLE -D SMM_REQUIRE
 
     note "checks"
-    ln -sfn OVMF_CODE_4M.secboot.fd "$out/OVMF_CODE_4M.ms.fd"
+    vmm_link_or_copy OVMF_CODE_4M.secboot.fd "$out/OVMF_CODE_4M.ms.fd" ||
+        die "cannot create OVMF_CODE_4M.ms.fd"
     sha256sum "$out"/OVMF_CODE_4M.fd "$out"/OVMF_CODE_4M.secboot.fd \
         "$out"/OVMF_VARS_4M.fd "$out"/OVMF_VARS_4M.ms.fd
 

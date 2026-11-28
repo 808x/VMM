@@ -1577,7 +1577,8 @@ fetch_source() {
     rm -rf "$dir" "$BUILD/$builddir"
     fetch "$url" "$tb"
     mkdir -p "$dir"
-    tar -xf "$tb" -C "$dir" --strip-components=1
+    note "extracting $name $ref from $(basename "$tb")"
+    vmm_extract_tar "$tb" "$dir" 1
     mark_source "$dir" "$ref"
     note "$name $ref extracted"
 }
@@ -1674,7 +1675,7 @@ install_firmware() {
             note "installing built OVMF"
             mkdir -p "$prefix/firmware/OVMF"
             cp -a "$BUILD/ovmf/." "$prefix/firmware/OVMF/"
-            ln -sfn OVMF_CODE_4M.secboot.fd "$prefix/firmware/OVMF/OVMF_CODE_4M.ms.fd"
+            vmm_link_or_copy OVMF_CODE_4M.secboot.fd "$prefix/firmware/OVMF/OVMF_CODE_4M.ms.fd"
             ;;
         bundle)
             if [ -d "$DIR/share/firmware" ]; then
@@ -1687,8 +1688,8 @@ install_firmware() {
         link)
             note "linking OVMF from $ovmf_code and $ovmf_vars"
             mkdir -p "$prefix/firmware/OVMF"
-            ln -sfn "$ovmf_code" "$prefix/firmware/OVMF/OVMF_CODE_4M.fd"
-            ln -sfn "$ovmf_vars" "$prefix/firmware/OVMF/OVMF_VARS_4M.fd"
+            vmm_link_or_copy "$ovmf_code" "$prefix/firmware/OVMF/OVMF_CODE_4M.fd"
+            vmm_link_or_copy "$ovmf_vars" "$prefix/firmware/OVMF/OVMF_VARS_4M.fd"
             ;;
         skip|"") ;;
     esac
@@ -1759,9 +1760,10 @@ ensure_front_links() {
     local rel="$prefix/launch.sh" dst="$ROOT/launch.sh"
     [ "$ROOT" = "$DIR" ] && return 0
     [ -x "$rel" ] || return 0
-    rm -f "$dst" 2>/dev/null || true
-    ln -s "$rel" "$dst" 2>/dev/null && return 0
-    cp -f "$DIR/$rel" "$dst" 2>/dev/null && chmod 0755 "$dst" && return 0
+    if vmm_link_or_copy "$rel" "$dst"; then
+        chmod 0755 "$dst" 2>/dev/null || true
+        return 0
+    fi
     warn "cannot link or copy $dst"
 }
 
@@ -1866,7 +1868,7 @@ fi
 if [ "$qemu_bin" = link ]; then
     mkdir -p "$prefix/state"
     note "reusing $qemu_link; profile and virgl are not built"
-    ln -sfn "$qemu_link" "$prefix/state/qemu"
+    vmm_link_or_copy "$qemu_link" "$prefix/state/qemu"
 fi
 
 if [ "$qemu_bin" = compile ]; then
