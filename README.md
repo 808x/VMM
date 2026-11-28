@@ -8,12 +8,16 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshots/tui.png" width="100%" alt="Installer TUI on the HOST page"><br><b>Installer TUI</b>: six pages (QEMU, OVMF, virt-manager, HOST, AFTER, REVIEW). Missing build dependencies show a persistent error; sudo-gated rows ask once through sudo's own prompt. Runs in a PTY or a bare Linux TTY (e.g. <code>Ctrl+Alt+F3</code>).</td>
-    <td width="50%"><img src="assets/screenshots/dynamic_profile.png" width="100%" alt="profile.conf with dynamic memory and vCPU formulas"><br><b>Dynamic profile</b>: memory ceiling, boot allocation, vCPU count and venus hostmem are computed from the host. Blank fields are filled back from the live domain on sync.</td>
+    <td colspan="2"><img src="assets/screenshots/tui.png" width="100%" alt="Installer TUI on the HOST page"><br><b>Installer TUI</b>: six pages (QEMU, OVMF, virt-manager, HOST, AFTER, REVIEW). Missing build dependencies show a persistent error; sudo-gated rows ask once through sudo's own prompt. Runs in a PTY or a bare Linux TTY (e.g. <code>Ctrl+Alt+F3</code>).</td>
   </tr>
   <tr>
-    <td><img src="assets/screenshots/menu_pcie.png" width="100%" alt="PCIe hotplug submenu"><br><b>PCIe hotplug</b>: a curated submenu that hides boot displays and mounted filesystems; here only the RTX A2000 is pre-selected.</td>
-    <td><img src="assets/screenshots/menu_usb.png" width="100%" alt="USB hotplug submenu"><br><b>USB hotplug</b>: a submenu backed by a device cache; Bluetooth, webcam and Goodix devices are listed for redirection for live attachment to the guest.</td>
+    <td colspan="2"><img src="assets/screenshots/dynamic_profile.png" width="100%" alt="profile.conf with dynamic memory and vCPU formulas"><br><b>Dynamic profile</b>: memory ceiling, boot allocation, vCPU count and venus hostmem are computed from the host. Blank fields are filled back from the live domain on sync.</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="assets/screenshots/menu_pcie.png" width="100%" alt="PCIe hotplug submenu"><br><b>PCIe hotplug</b>: a curated submenu that hides boot displays and mounted filesystems; here only the RTX A2000 is pre-selected.</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="assets/screenshots/menu_usb.png" width="100%" alt="USB hotplug submenu"><br><b>USB hotplug</b>: a submenu backed by a device cache; Bluetooth, webcam and Goodix devices are listed for redirection for live attachment to the guest.</td>
   </tr>
   <tr>
     <td colspan="2"><em><b>Note:</b> the top bar is the Debian host's XFCE global-menu applet showing virt-manager's menus (File, Virtual Machine, View, Send Key). The window is maximized with its titlebar hidden by XFCE</em></td>
@@ -118,7 +122,7 @@ The template pair (`share/examples/*.xml.in`) contains no guest-side addresses a
 ./install.sh --ovmf:patch=nomessage,nosplash
 ./install.sh --virtmgr:bin=compile|skip|link:/usr/bin/virt-manager
 ./install.sh --virtmgr:patch=pci-menu,reparent,usb-cache,usb-menu
-./install.sh --tool=deps,session-vfio,write-xml,libvirt-access,verify,desktop-item,clean-sources
+./install.sh --tool=deps,session-vfio,write-xml,libvirt-access,iommu-report,verify,desktop-item,clean-sources
 ./install.sh --list-patches
 ./install.sh --dry-run
 ./install.sh --update                 # resolve new upstream locks
@@ -163,6 +167,7 @@ Patch names are the flag names from `--list-patches`. An empty `--*:patch=` mean
 | host | `session-vfio` | Install the opt-in root helper, udev rule and sudoers entry for session-mode VFIO. |
 | host | `write-xml` | Render the example domains into the prefix. |
 | host | `libvirt-access` | AppArmor rules, prefix ownership and parent traversal for libvirtd. |
+| host | `iommu-report` | Dump IOMMU groups, drivers and VFIO readiness into `prefix/state/iommu-report.txt`, ready to paste into a VFIO thread. |
 | after | `verify` | Check launcher, QEMU and firmware paths. |
 | after | `desktop-item` | Write `vmm.desktop` so the app appears in the desktop menu. |
 | after | `clean-sources` | Delete the source cache and build outputs. |
