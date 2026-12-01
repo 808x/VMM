@@ -523,8 +523,64 @@ do_dxvk() {
     printf '%s\n' "$out"
 }
 
+do_reims_vendored() {
+    local src lock build_dir out url ver
+    : "${VMM_SRC:?VMM_SRC is not set}"
+    src="${VMM_REIMS_SRC:-$VMM_SRC/reims}"
+    lock="${VMM_REIMS_LOCK:-$(conf_get reims lock)}"
+    build_dir="${VMM_BUILD:?VMM_BUILD is not set}"
+    [ -n "$lock" ] || die "reims lock missing (use --update)"
+    ver="${lock}"
+    local vendor="$ROOT/share/vendor/libreims-vgpu-$ver.tar.gz"
+    out="${VMM_REIMS_TARBALL:-${vendor}}"
+    url="${VMM_REIMS_URL:-$(conf_get reims url)}"
+    [ -n "$url" ] || die "no reims URL (set VMM_REIMS_URL or edit upstreams.conf)"
+
+    if [ -n "${VMM_REIMS_TARBALL:-}" ]; then
+        [ -f "$VMM_REIMS_TARBALL" ] ||
+            die "no such tarball: $VMM_REIMS_TARBALL"
+        printf '%s\n' "$VMM_REIMS_TARBALL"
+        return 0
+    fi
+    if [ -f "$out" ]; then
+        printf '%s\n' "$out"
+        return 0
+    fi
+    if [ ! -d "$src/.git" ]; then
+        [ "${VMM_OFFLINE:-0}" = 1 ] && die "reims source missing at $src (offline)"
+        note "clone reims $lock"
+        rm -rf "$src"
+        mkdir -p "$(dirname "$src")"
+        git clone --quiet "$url" "$src" || die "reims clone failed"
+    fi
+    ( cd "$src" && git checkout --quiet "$lock" ) || die "reims checkout $lock failed"
+    git -C "$src" submodule update --init --quiet vendor/qemu ||
+        die "reims submodule update failed"
+
+    note "build reims-vgpu Rust library $lock"
+    rm -rf "$build_dir/reims-out"
+    ( cd "$src" && cargo xtask dist --platform vulkan --out "$build_dir/reims-out" ) ||
+        die "reims-vgpu dist build failed"
+
+    # Also build the GOP option ROM from firmware source (needs clang+lld on Linux;
+    # the committed ROM is also carried as a fallback)
+    if command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
+        note "build reims option ROM"
+        ( cd "$src/firmware" && make clean >/dev/null 2>&1 || true; make >/dev/null 2>&1 ) ||
+            warn "reims option ROM build failed; using committed prebuilt ROM"
+    fi
+
+    mkdir -p "$(dirname "$out")"
+    tar czf "$out" -C "$build_dir/reims-out" . ||
+        die "reims package missing"
+    cp -a "$src/firmware/prebuilt/ReimsGraphics.rom" "$ROOT/share/vendor/" 2>/dev/null ||
+        warn "committed reims ROM not copied to share/vendor/"
+    rm -rf "$build_dir/reims-out"
+    printf '%s\n' "$out"
+}
+
 do_qemu() {
-    local patches="${1:-}" qsrc virgl dxvk ver
+    local patches="${1:-}" qsrc virgl dxvk ver reims=0
     : "${VMM_PREFIX:?VMM_PREFIX is not set}"
     : "${VMM_SRC:?VMM_SRC is not set}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
@@ -534,6 +590,15 @@ do_qemu() {
     local vendor="$ROOT/share/vendor/dxvk-native-$ver.tar.gz"
     dxvk="${VMM_DXVK_TARBALL:-${vendor}}"
     [ -f "$dxvk" ] || dxvk="$VMM_BUILD/downloads/dxvk-native-$ver.tar.gz"
+    case ",$patches," in
+        *reims,*) reims=1 ;;
+    esac
+    if [ "$reims" = 1 ]; then
+        local reims_ver="$(conf_get reims lock)"
+        local reims_vendor="$ROOT/share/vendor/libreims-vgpu-${reims_ver#v}.tar.gz"
+        [ -f "$reims_vendor" ] ||
+            die "reims vendor tarball missing: $reims_vendor (vendored prebuilt required for --patch=reims)"
+    fi
     VMM_PREFIX="${VMM_PREFIX%/}"
     [ -d "$qsrc" ] || die "missing QEMU source: $qsrc"
     [ -d "$virgl" ] || die "missing virglrenderer source: $virgl"
@@ -552,6 +617,17 @@ do_qemu() {
 
     # Patch before configure so the tree is complete when it is probed.
     patch_apply qemu "$qsrc" "$patches"
+
+    if [ "$reims" = 1 ]; then
+        local reims_stage="$VMM_BUILD/reims"
+        rm -rf "$reims_stage"
+        mkdir -p "$reims_stage"
+        vmm_extract_tar "$reims_vendor" "$reims_stage" 0
+        export PKG_CONFIG_PATH="$reims_stage/lib/pkgconfig:$PKG_CONFIG_PATH"
+        export LDFLAGS="-L$reims_stage/lib ${LDFLAGS:-}"
+        export CPPFLAGS="-I$reims_stage/include ${CPPFLAGS:-}"
+        note "reims-vgpu vendor lib staged at $reims_stage"
+    fi
 
     note "virglrenderer"
     if [ ! -f "$vprefix/lib/x86_64-linux-gnu/pkgconfig/virglrenderer.pc" ] ||
@@ -582,12 +658,16 @@ do_qemu() {
     fi
     if [ ! -f "$qbuild/build.ninja" ]; then
         mkdir -p "$qbuild"
+        local qemu_conf_flags="--enable-gtk --enable-opengl --enable-virglrenderer --enable-spice \
+            --disable-sdl --disable-docs --disable-werror"
+        if [ "$reims" = 1 ]; then
+            qemu_conf_flags="$qemu_conf_flags --enable-reims-vgpu"
+        fi
         ( cd "$qbuild" && CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
             "$qsrc/configure" \
             --prefix="$VMM_PREFIX" \
             --target-list=x86_64-softmmu \
-            --enable-gtk --enable-opengl --enable-virglrenderer --enable-spice \
-            --disable-sdl --disable-docs --disable-werror )
+            $qemu_conf_flags )
         printf '%s\n' "$VMM_PREFIX" > "$qbuild/.vmm-prefix"
         printf '%s\n' "$qreal" > "$qbuild/.vmm-source"
     fi
@@ -595,6 +675,18 @@ do_qemu() {
     ninja -C "$qbuild" -j "$jobs"
     CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
     ninja -C "$qbuild" install
+
+    if [ "$reims" = 1 ]; then
+        note "reims-vgpu runtime libs"
+        mkdir -p "$VMM_PREFIX/lib" "$VMM_PREFIX/lib/pkgconfig" \
+                 "$VMM_PREFIX/include" "$VMM_PREFIX/bin" "$VMM_PREFIX/share/firmware"
+        cp -a "$reims_stage"/lib/libreims_vgpu.a "$reims_stage"/lib/libreims_vgpu.so \
+              "$VMM_PREFIX/lib/"
+        cp -a "$reims_stage"/lib/pkgconfig/reims-vgpu.pc "$VMM_PREFIX/lib/pkgconfig/"
+        cp -a "$reims_stage"/include/reims_vgpu.h "$VMM_PREFIX/include/"
+        cp -a "$reims_stage"/bin/reims-vgpu-compile "$VMM_PREFIX/bin/"
+        cp -a "$ROOT/share/vendor/ReimsGraphics.rom" "$VMM_PREFIX/share/firmware/"
+    fi
 
     note "dxvk-native"
     local stage="$VMM_BUILD/dxvk"
@@ -809,6 +901,7 @@ case "${1:-}" in
         build_engine "$eng" "$patches"
         ;;
     dxvk) do_dxvk ;;
+    reims-vendored) do_reims_vendored ;;
     ""|-h|--help) build_usage ;;
     *) die "unknown command: $1" ;;
 esac
