@@ -46,6 +46,8 @@ vm_cachyos() {
     MAC=""
     #DISK="/path/to/CachyOS.qcow2"
     VCPUS="$VCPUS_SHARED"
+    VCPU_CORES="$VMM_CORES"
+    VCPU_THREADS="$VMM_THREADS"
     HOSTMEM="${VENUS_MEM}K"
     MAX_HOSTMEM="${VENUS_MEM}K"
     CURRENTMEM="$CURRENTMEM_VM1"
@@ -65,6 +67,8 @@ vm_windows() {
     MAC=""
     #DISK="/path/to/Windows 11.qcow2"
     VCPUS="$VCPUS_SHARED"
+    VCPU_CORES="$VMM_CORES"
+    VCPU_THREADS="$VMM_THREADS"
     CURRENTMEM="$CURRENTMEM_VM2"
     MAXIMUMMEM="$MAXIMUM_MEM"
 }
@@ -95,11 +99,15 @@ CURRENTMEM_VM1=$(( MAXIMUM_MEM * CURRENT_RATIO / 100 ))
 CURRENTMEM_VM2=$(( MAXIMUM_MEM * CURRENT_RATIO / 100 ))
 [ "$CURRENTMEM_VM2" -lt "$FLOOR" ] && CURRENTMEM_VM2=$FLOOR
 
-# Half the host CPUs, capped at 8 and floored at 2.  Venus hostmem follows
-# host RAM: 1/16 of it, 512 MiB floor, 2 GiB ceiling.
-VCPUS_SHARED=$(( $(nproc) / 2 ))
-[ "$VCPUS_SHARED" -gt 8 ] && VCPUS_SHARED=8
-[ "$VCPUS_SHARED" -lt 2 ] && VCPUS_SHARED=2
+# Mirror the host's CPU layout: all logical CPUs, one socket, host
+# cores/threads, so guest scheduling matches native as closely as possible.
+# Venus hostmem follows host RAM: 1/16 of it, 512 MiB floor, 2 GiB ceiling.
+VCPUS_SHARED=$(nproc 2>/dev/null || echo 2)
+VMM_THREADS=$(lscpu 2>/dev/null | awk -F: '/^Thread\(s\) per core:/ {gsub(/ /, "", $2); print $2; exit}')
+[ -n "$VMM_THREADS" ] || VMM_THREADS=1
+[ "$VMM_THREADS" -gt "$VCPUS_SHARED" ] && VMM_THREADS=1
+VMM_CORES=$(( VCPUS_SHARED / VMM_THREADS ))
+[ "$VMM_CORES" -lt 1 ] && VMM_CORES=1
 VENUS_MEM=$(( TOTAL_MEM / 16 ))
 [ "$VENUS_MEM" -lt $(( 512 * 1024 )) ] && VENUS_MEM=$(( 512 * 1024 ))
 [ "$VENUS_MEM" -gt $(( 2 * GIB )) ] && VENUS_MEM=$(( 2 * GIB ))

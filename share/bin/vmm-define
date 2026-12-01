@@ -245,7 +245,7 @@ sync_one() {
         pairs+=("$p")
     }
 
-    for key in NAME MAXIMUMMEM CURRENTMEM VCPUS EMULATOR OVMF_CODE OVMF_VARS \
+    for key in NAME MAXIMUMMEM CURRENTMEM VCPUS VCPU_CORES VCPU_THREADS EMULATOR OVMF_CODE OVMF_VARS \
                OVMF_NVRAM NETWORK_TYPE NETWORK MAC DISK; do
         [ "${PSTATE[$fn.$key]:-}" = active ] || continue
         cur=${!key:-}
@@ -254,8 +254,9 @@ sync_one() {
                 NAME)       add_pair "$key" "s|<name>[^<]*</name>|<name>$cur</name>|" ;;
                 MAXIMUMMEM) add_pair "$key" "s|<memory unit='KiB'>[^<]*</memory>|<memory unit='KiB'>$cur</memory>|" ;;
                 CURRENTMEM) add_pair "$key" "s|<currentMemory unit='KiB'>[^<]*</currentMemory>|<currentMemory unit='KiB'>$cur</currentMemory>|" ;;
-                VCPUS) add_pair "$key" "s|<vcpu placement='static'>[^<]*</vcpu>|<vcpu placement='static'>$cur</vcpu>|"
-                       add_pair "$key" "s| cores='[0-9]*'| cores='$cur'|" ;;
+                VCPUS) add_pair "$key" "s|<vcpu placement='static'>[^<]*</vcpu>|<vcpu placement='static'>$cur</vcpu>|" ;;
+                VCPU_CORES) add_pair "$key" "s| cores='[0-9]*'| cores='$cur'|" ;;
+                VCPU_THREADS) add_pair "$key" "s| threads='[0-9]*'| threads='$cur'|" ;;
                 EMULATOR)   add_pair "$key" "s|<emulator>[^<]*</emulator>|<emulator>$cur</emulator>|" ;;
                 OVMF_CODE)  add_pair "$key" "s|<loader[^>]*>[^<]*</loader>|<loader readonly='yes' secure='yes' type='pflash' format='raw'>$cur</loader>|" ;;
                 OVMF_VARS)  add_pair "$key" "s|template='[^']*' |template='$cur' |" ;;
@@ -282,6 +283,11 @@ sync_one() {
     for pair in "${pairs[@]}"; do
         sed -i "$pair" "$tmp"
     done
+
+    if [ -n "${VCPU_CORES:-}" ] && [ -n "${VCPU_THREADS:-}" ] &&
+       ! grep -q '<topology ' "$tmp"; then
+        sed -i "s|<cpu mode='host-passthrough' check='none' migratable='on'/>|<cpu mode='host-passthrough' check='none' migratable='on'>\n    <topology sockets='1' dies='1' clusters='1' cores='$VCPU_CORES' threads='$VCPU_THREADS'/>\n  </cpu>|" "$tmp"
+    fi
 
     # The NIC source child exists only for bridge/network profiles.  Insert or
     # remove it here so one template works for user, bridge and network modes.

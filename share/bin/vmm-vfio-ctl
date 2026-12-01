@@ -1,6 +1,6 @@
 #!/bin/bash
 # Bind or release one IOMMU group for vfio.  Installed with a matching
-# sudoers entry by install.sh --sessionvfio.
+# sudoers entry by install.sh --tool=session-vfio / vmm-host-tools.
 set -eu
 usage() {
     echo "usage: vmm-vfio-ctl bind|unbind|status DOMAIN:BUS:SLOT.FUNC" >&2
@@ -17,46 +17,74 @@ esac
 dev=/sys/bus/pci/devices/$bdf
 [ -e "$dev" ] || { echo "vmm-vfio-ctl: no device $bdf" >&2; exit 1; }
 
+driver_name() {
+    [ -e "$dev/driver" ] || return 0
+    basename "$(readlink -f "$dev/driver")"
+}
+
+is_vfio() { [ "$(driver_name)" = vfio-pci ]; }
+
 group_devices() {
     local d
-    for d in "$dev"/iommu_group/devices/*; do
-        [ -e "$d" ] && basename "$d"
+    if [ -d "$dev/iommu_group/devices" ]; then
+        for d in "$dev"/iommu_group/devices/*; do
+            [ -e "$d" ] && basename "$d"
+        done
+    else
+        # No group symlink on this kernel/profile: still try the device.
+        printf '%s\n' "$bdf"
+    fi
+}
+
+wait_vfio() {
+    local i
+    for i in $(seq 1 50); do
+        is_vfio && return 0
+        sleep 0.1
     done
+    return 1
 }
 
 bind_one() {
     local d=$1 driver=
-    [ -e "/sys/bus/pci/devices/$d/driver" ] &&
-        driver=$(basename "$(readlink -f "/sys/bus/pci/devices/$d/driver")")
+    is_vfio && return 0
+    driver=$(driver_name)
     if [ -n "$driver" ] && [ "$driver" != vfio-pci ]; then
         echo "$d" > "/sys/bus/pci/drivers/$driver/unbind"
     fi
-    echo vfio-pci > "/sys/bus/pci/devices/$d/driver_override"
-    echo "$d" > /sys/bus/pci/drivers/vfio-pci/bind
+    echo vfio-pci > "$dev/driver_override"
+    # The bind write can succeed even when the driver probe fails later, so
+    # never report success without confirming the driver symlink.
+    if ! echo "$d" > /sys/bus/pci/drivers/vfio-pci/bind || ! wait_vfio; then
+        printf '' > "$dev/driver_override" 2>/dev/null || true
+        echo "vmm-vfio-ctl: vfio-pci did not bind $d; check 'dmesg' for probe errors" >&2
+        return 1
+    fi
+    printf '' > "$dev/driver_override" 2>/dev/null || true
 }
 
 case "$cmd" in
     bind)
         modprobe vfio-pci
-        for d in $(group_devices); do bind_one "$d"; done
+        for d in $(group_devices); do
+            bind_one "$d"
+        done
         ;;
     unbind)
         for d in $(group_devices); do
-            driver=
-            [ -e "/sys/bus/pci/devices/$d/driver" ] &&
-                driver=$(basename "$(readlink -f "/sys/bus/pci/devices/$d/driver")")
-            [ "$driver" = vfio-pci ] &&
+            if is_vfio; then
                 echo "$d" > /sys/bus/pci/drivers/vfio-pci/unbind
-            : > "/sys/bus/pci/devices/$d/driver_override"
+            fi
+            printf '' > "/sys/bus/pci/devices/$d/driver_override" 2>/dev/null || true
         done
         echo 1 > /sys/bus/pci/rescan
         ;;
     status)
         for d in $(group_devices); do
-            driver=
+            driver="none"
             [ -e "/sys/bus/pci/devices/$d/driver" ] &&
                 driver=$(basename "$(readlink -f "/sys/bus/pci/devices/$d/driver")")
-            printf '%s %s\n' "$d" "${driver:-none}"
+            printf '%s %s\n' "$d" "$driver"
         done
         ;;
     *) usage ;;

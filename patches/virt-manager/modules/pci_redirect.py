@@ -491,12 +491,11 @@ def _apply_toggle(vm, addr, want):
                 _release_session_vfio(addr)
             return ok
 
-        # libvirt treats its unplug timeout as success even when the
-        # guest never ACKed the eject.  Some guests (notably Windows
-        # removing a USB controller) drop the device from their own view
-        # but never complete the ACPI eject, leaving the hostdev in the
-        # live XML and QEMU holding the vfio group.  Verify the XML, then
-        # force the detach instead of leaving the host device bound.
+        # libvirt may report success on an unplug timeout even when the
+        # guest never ACKed the eject.  Verify with the live XML, then retry
+        # against both live and persistent config.  FORCE is not a valid
+        # detachDeviceFlags flag in libvirt's QEMU driver (it is rejected
+        # as unsupported flag 0x4), so never pass it here.
         backend = vm.get_backend()
         flags = libvirt.VIR_DOMAIN_DEVICE_MODIFY_LIVE
         xml = dev.get_xml()
@@ -506,14 +505,22 @@ def _apply_toggle(vm, addr, want):
             if "timed out" not in str(e).lower():
                 raise
         if not _wait_pci_gone(vm, addr):
-            log.debug("PCI detach of %s did not complete; forcing",
+            log.debug("PCI detach of %s did not complete; retrying live+config",
                       pci_addr_str(addr))
-            backend.detachDeviceFlags(
-                xml, flags | libvirt.VIR_DOMAIN_DEVICE_MODIFY_FORCE)
+            try:
+                backend.detachDeviceFlags(
+                    xml, libvirt.VIR_DOMAIN_DEVICE_MODIFY_LIVE |
+                    libvirt.VIR_DOMAIN_DEVICE_MODIFY_CONFIG)
+            except libvirt.libvirtError as e:
+                log.debug("live+config detach failed: %s", e)
         ok = _wait_pci_gone(vm, addr)
-        if ok and addr in _session_bound:
+        if not ok:
+            raise RuntimeError(_(
+                "The guest did not release %s. Reboot the guest before "
+                "rebinding the host device.") % pci_addr_str(addr))
+        if addr in _session_bound:
             _release_session_vfio(addr)
-        return ok
+        return True
 
     if want:
         vm.add_device(hostdev_from_addr(vm.conn.get_backend(), addr))
