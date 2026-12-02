@@ -158,14 +158,29 @@ def _release_session_vfio(addr):
         _session_bound.discard(addr)
 
 
-def hostdev_from_addr(conn, addr):
+def hostdev_from_addr(conn, addr, iommu_off=False):
+    domain, bus, slot, function = addr
+    driver = ""
+    if iommu_off:
+        # The reims GPU exposes a host-mapped pool region that VFIO's
+        # container setup tries (and fails) to dma_map. Skipping the
+        # IOMMU container avoids that conflict for reims guests.
+        driver = "  <driver name='vfio' iommu='off'/>\n"
+    xml = (
+        "<hostdev mode='subsystem' type='pci' managed='yes'>\n"
+        "%s"
+        "  <source><address domain='0x%04x' bus='0x%02x' "
+        "slot='0x%02x' function='0x%x'/></source>\n"
+        "</hostdev>\n" % (driver, domain, bus, slot, function))
+    return DeviceHostdev(conn, parsexml=xml)
 
-    dev = DeviceHostdev(conn)
-    dev.type = "pci"
-    dev.domain, dev.bus, dev.slot, dev.function = addr
-    dev.mode = "subsystem"
-    dev.managed = "yes"
-    return dev
+
+def vm_has_reims(vm):
+    try:
+        args = [a.value for a in vm.get_xmlobj().xmlns_qemu.args]
+    except Exception:
+        return False
+    return any("reims-graphics-pci" in a for a in args)
 
 
 def _xml_pci_addrs(vm, flags):
@@ -472,7 +487,8 @@ def _wait_pci_gone(vm, addr, timeout=1.5):
 def _apply_toggle(vm, addr, want):
     """Attach/detach and return whether the requested state is real."""
     if vm.is_active():
-        dev = hostdev_from_addr(vm.conn.get_backend(), addr)
+        dev = hostdev_from_addr(vm.conn.get_backend(), addr,
+                                iommu_off=vm_has_reims(vm))
         if want:
             bound = False
             if _is_session_vm(vm) and \
@@ -523,7 +539,8 @@ def _apply_toggle(vm, addr, want):
         return True
 
     if want:
-        vm.add_device(hostdev_from_addr(vm.conn.get_backend(), addr))
+        vm.add_device(hostdev_from_addr(vm.conn.get_backend(), addr,
+                                       iommu_off=vm_has_reims(vm)))
     else:
         dev = _config_hostdev(vm, addr)
         if dev is None:

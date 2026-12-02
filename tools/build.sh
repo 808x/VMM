@@ -623,7 +623,7 @@ do_qemu() {
         rm -rf "$reims_stage"
         mkdir -p "$reims_stage"
         vmm_extract_tar "$reims_vendor" "$reims_stage" 0
-        export PKG_CONFIG_PATH="$reims_stage/lib/pkgconfig:$PKG_CONFIG_PATH"
+        export PKG_CONFIG_PATH="$reims_stage/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
         export LDFLAGS="-L$reims_stage/lib ${LDFLAGS:-}"
         export CPPFLAGS="-I$reims_stage/include ${CPPFLAGS:-}"
         note "reims-vgpu vendor lib staged at $reims_stage"
@@ -661,7 +661,7 @@ do_qemu() {
         local qemu_conf_flags="--enable-gtk --enable-opengl --enable-virglrenderer --enable-spice \
             --disable-sdl --disable-docs --disable-werror"
         if [ "$reims" = 1 ]; then
-            qemu_conf_flags="$qemu_conf_flags --enable-reims-vgpu"
+            qemu_conf_flags="$qemu_conf_flags -Dreims_vgpu=enabled"
         fi
         ( cd "$qbuild" && CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
             "$qsrc/configure" \

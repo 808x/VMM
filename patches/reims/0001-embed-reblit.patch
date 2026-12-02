@@ -1,0 +1,160 @@
+# VMM_PAGE: reims
+# VMM_FLAG: embed
+# VMM_NAME: Native SDL embedding and focus re-blit
+# VMM_DESC: Embed the SDL window before it maps; force a re-blit on focus arrival.
+# VMM_TICK: yes
+diff --git a/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs b/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
+index 7a2778b9..8fa35c30 100644
+--- a/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
++++ b/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
+@@ -166,6 +166,121 @@ fn windowed_size(display: SDL_DisplayID, mode: (u16, u16)) -> (i32, i32) {
+     units::windowed_size(mode, usable, TITLE_ROOM, units_of(display))
+ }
+ 
++/// Reparent SDL's not-yet-shown X11 window into a host window named by
++/// `REIMS_VGPU_WINDOW_PARENT` (a hex XID). Doing this before SDL maps the
++/// window keeps SDL's grab, focus and layout state consistent: reparenting
++/// an already-mapped SDL window afterwards leaves a frozen pointer grab and
++/// breaks wheel and menu input.
++#[cfg(target_os = "linux")]
++unsafe fn embed_in_parent(sdl: *mut SDL_Window) {
++    let Ok(raw) = std::env::var("REIMS_VGPU_WINDOW_PARENT") else {
++        return;
++    };
++    let value = raw.trim();
++    // A leading @ names a root-window property holding the XID; the
++    // console publishes its container there when it opens. This avoids
++    // needing the target window to exist when QEMU starts.
++    let parent = if let Some(name) = value.strip_prefix('@') {
++        let lib = unsafe { libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_LAZY) };
++        if lib.is_null() {
++            return;
++        }
++        type Intern = unsafe extern "C" fn(
++            *mut libc::c_void, *const libc::c_char, libc::c_int,
++        ) -> libc::c_ulong;
++        type GetProp = unsafe extern "C" fn(
++            *mut libc::c_void, libc::c_ulong, libc::c_ulong, libc::c_long,
++            libc::c_long, libc::c_int, libc::c_ulong, *mut libc::c_ulong,
++            *mut libc::c_int, *mut libc::c_ulong, *mut libc::c_ulong,
++            *mut *mut libc::c_uchar,
++        ) -> libc::c_int;
++        type Free = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
++        unsafe {
++            let open: unsafe extern "C" fn(*const libc::c_char) -> *mut libc::c_void =
++                std::mem::transmute(libc::dlsym(lib, c"XOpenDisplay".as_ptr()));
++            let root: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_ulong =
++                std::mem::transmute(libc::dlsym(lib, c"XDefaultRootWindow".as_ptr()));
++            let intern: Intern = std::mem::transmute(libc::dlsym(lib, c"XInternAtom".as_ptr()));
++            let get: GetProp = std::mem::transmute(libc::dlsym(lib, c"XGetWindowProperty".as_ptr()));
++            let free: Free = std::mem::transmute(libc::dlsym(lib, c"XFree".as_ptr()));
++            let close: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int =
++                std::mem::transmute(libc::dlsym(lib, c"XCloseDisplay".as_ptr()));
++            let cname = std::ffi::CString::new(name).unwrap_or_default();
++            let dpy = open(std::ptr::null());
++            let found = if !dpy.is_null() {
++                let r = root(dpy);
++                let atom = intern(dpy, cname.as_ptr(), 0);
++                let mut typ: libc::c_ulong = 0;
++                let mut fmt: libc::c_int = 0;
++                let mut n: libc::c_ulong = 0;
++                let mut after: libc::c_ulong = 0;
++                let mut data: *mut libc::c_uchar = std::ptr::null_mut();
++                let rc = get(dpy, r, atom, 0, 4, 0, 0, &mut typ, &mut fmt,
++                             &mut n, &mut after, &mut data);
++                let id = if rc == 0 && !data.is_null() && n > 0 {
++                    libc::c_ulong::from_ne_bytes(
++                        std::slice::from_raw_parts(data, 8).try_into().unwrap(),
++                    ) as u64
++                } else {
++                    0
++                };
++                if !data.is_null() {
++                    free(data.cast());
++                }
++                close(dpy);
++                id
++            } else {
++                0
++            };
++            if found == 0 {
++                log::warn!(target: "reims_vgpu_window", "no parent property {}", name);
++                return;
++            }
++            found
++        }
++    } else {
++        let Ok(parent) = u64::from_str_radix(value.trim_start_matches("0x"), 16) else {
++            log::warn!(target: "reims_vgpu_window", "bad REIMS_VGPU_WINDOW_PARENT {:?}", raw);
++            return;
++        };
++        parent
++    };
++    let props = unsafe { SDL_GetWindowProperties(sdl) };
++    let xid = unsafe {
++        SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0)
++    };
++    if xid == 0 {
++        log::warn!(target: "reims_vgpu_window", "no X11 window for embedding");
++        return;
++    }
++    let lib = unsafe { libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_LAZY) };
++    if lib.is_null() {
++        return;
++    }
++    unsafe {
++        let open: unsafe extern "C" fn(*const libc::c_char) -> *mut libc::c_void =
++            std::mem::transmute(libc::dlsym(lib, c"XOpenDisplay".as_ptr()));
++        let reparent: unsafe extern "C" fn(
++            *mut libc::c_void, libc::c_ulong, libc::c_ulong, libc::c_int, libc::c_int,
++        ) -> libc::c_int = std::mem::transmute(libc::dlsym(lib, c"XReparentWindow".as_ptr()));
++        let move_win: unsafe extern "C" fn(
++            *mut libc::c_void, libc::c_ulong, libc::c_int, libc::c_int,
++        ) -> libc::c_int = std::mem::transmute(libc::dlsym(lib, c"XMoveWindow".as_ptr()));
++        let flush: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int =
++            std::mem::transmute(libc::dlsym(lib, c"XFlush".as_ptr()));
++        let close: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int =
++            std::mem::transmute(libc::dlsym(lib, c"XCloseDisplay".as_ptr()));
++        let dpy = open(std::ptr::null());
++        if !dpy.is_null() {
++            reparent(dpy, xid as libc::c_ulong, parent as libc::c_ulong, 0, 0);
++            move_win(dpy, xid as libc::c_ulong, 0, 0);
++            flush(dpy);
++            close(dpy);
++            log::info!(target: "reims_vgpu_window", "embedded window 0x{:x} in 0x{:x}", xid, parent);
++        }
++    }
++}
++
+ /// Makes and shows `window`'s SDL window (the module doc), and hands its render thread SDL's
+ /// window.
+ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> Option<Opened> {
+@@ -188,6 +303,10 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) ->
+         shell::refused("no window", window.title());
+         return None;
+     }
++    #[cfg(target_os = "linux")]
++    unsafe {
++        embed_in_parent(sdl);
++    }
+     let centered = SDL_WINDOWPOS_CENTERED_DISPLAY(display);
+     // SAFETY: `sdl` is the window just made, on this thread.
+     unsafe {
+diff --git a/crates/reims-vgpu-window/src/sdl/shell.rs b/crates/reims-vgpu-window/src/sdl/shell.rs
+index 98de6f63..67f6222f 100644
+--- a/crates/reims-vgpu-window/src/sdl/shell.rs
++++ b/crates/reims-vgpu-window/src/sdl/shell.rs
+@@ -381,6 +381,13 @@ impl Shell {
+             k if k == SDL_EVENT_WINDOW_FOCUS_GAINED.0 => {
+                 // SAFETY: a window event.
+                 self.input.focus_gained(unsafe { event.window.timestamp });
++                // Re-blit the last completed frame on focus arrival. The
++                // Vulkan surface can hold a stale image after a window
++                // swap or focus change until the guest paints again;
++                // toggling visibility marks it dirty and redraws it now,
++                // like QEMU's GTK EGL console does on focus arrival.
++                self.window.surface().set_visible(false);
++                self.window.surface().set_visible(true);
+                 false
+             }
+             k if k == SDL_EVENT_WINDOW_FOCUS_LOST.0 => self.input.focus_lost(),

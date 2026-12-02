@@ -1,0 +1,6 @@
+/build/
+/prefix/
+/src/
+__pycache__/
+*.pyc
+*.bak

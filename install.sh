@@ -1591,7 +1591,7 @@ fetch_vm() {
 
 fetch_qemu() {
     fetch_source qemu "$SRC/qemu-$qemu_lock" "$qemu_lock+$enable_qemu" \
-        "$DL/$qemu_file" "$(conf_get qemu url)/$qemu_file" qemu-build
+        "$DL/$qemu_file" "$(conf_get qemu file)" qemu-build
 }
 
 git_checkout() {
@@ -1624,6 +1624,7 @@ build_component() {
     case "$eng" in
         qemu)
             [ -d "$SRC/qemu-$qemu_lock" ] || die "missing qemu source"
+            export VMM_SRC="$SRC" VMM_BUILD="$BUILD"
             local dxvk
             if [ -n "$dxvk_tarball" ]; then
                 dxvk=$dxvk_tarball
@@ -1696,10 +1697,7 @@ install_firmware() {
 }
 
 build_embed_shim() {
-    local src="$DIR/share/vendor/qemu-embed-shim.c"
-    local out="$prefix/libexec/qemu-embed-shim.so"
-    local cc=${CC:-cc} flags=""
-    [ -f "$src" ] || { warn "embed shim source missing: $src"; return; }
+    local cc=${CC:-cc} flags="" name src out
     if ! command -v "$cc" >/dev/null 2>&1; then
         warn "embed shim skipped: no C compiler ($cc)"
         return
@@ -1708,13 +1706,20 @@ build_embed_shim() {
         flags=$(pkg-config --cflags --libs x11 2>/dev/null || true)
     fi
     [ -n "$flags" ] || flags=-lX11
-    # shellcheck disable=SC2086
-    if "$cc" -O2 -fPIC -shared -o "$out" "$src" $flags -pthread; then
-        note "embed shim: $out"
-    else
-        rm -f "$out"
-        warn "embed shim build failed; X11 embedding may be unavailable"
-    fi
+    # qemu-embed-shim holds the GTK console map; reims-embed-shim holds
+    # the SDL window the reims-vgpu library opens instead.
+    for name in qemu reims; do
+        src="$DIR/share/vendor/${name}-embed-shim.c"
+        out="$prefix/libexec/${name}-embed-shim.so"
+        [ -f "$src" ] || { warn "embed shim source missing: $src"; continue; }
+        # shellcheck disable=SC2086
+        if "$cc" -O2 -fPIC -shared -o "$out" "$src" $flags -pthread; then
+            note "embed shim: $out"
+        else
+            rm -f "$out"
+            warn "$name embed shim build failed; X11 embedding may be unavailable"
+        fi
+    done
 }
 
 install_launchers() {

@@ -65,6 +65,11 @@ def ensure_cache(manager):
 
     try:
         cache = _UsbDeviceCache(manager)
+        # Managers that enumerate synchronously (e.g. libvirt hostdev)
+        # emit their initial devices before the cache can subscribe.
+        seed = getattr(manager, "vmm_seed_usb_cache", None)
+        if seed is not None:
+            seed(cache)
         setattr(manager, _CACHE_ATTR, cache)
     except Exception:  # pragma: no cover
         log.debug("Error installing spice USB device cache", exc_info=True)

@@ -3,6 +3,8 @@
 # VMM_NAME: Re-blit and hidden-window guard
 # VMM_DESC: Fix stale frames after window swaps and focus changes.
 # VMM_TICK: yes
+diff --git a/include/ui/gtk.h b/include/ui/gtk.h
+index 6b62e97..de736b4 100644
 --- a/include/ui/gtk.h
 +++ b/include/ui/gtk.h
 @@ -50,6 +50,8 @@ typedef struct VirtualGfxConsole {
@@ -14,9 +16,9 @@
      egl_fb guest_fb;
      egl_fb win_fb;
      egl_fb cursor_fb;
-@@ -59,6 +61,13 @@ typedef struct VirtualGfxConsole {
-     bool scanout_mode;
-     bool has_dmabuf;
+@@ -61,6 +63,13 @@ typedef struct VirtualGfxConsole {
+     int gl_fence_fd;
+     bool draw_submitted;
  #endif
 +    /* Touchpad pinch/swipe state for multitouch synthesis. */
 +    struct {
@@ -28,6 +30,8 @@
  } VirtualGfxConsole;
  
  #if defined(CONFIG_VTE)
+diff --git a/ui/console-priv.h b/ui/console-priv.h
+index 4f731b4..a493d0f 100644
 --- a/ui/console-priv.h
 +++ b/ui/console-priv.h
 @@ -19,6 +19,8 @@ struct QemuConsole {
@@ -39,9 +43,11 @@
      int window_id;
      QemuUIInfo ui_info;
      QEMUTimer *ui_timer;
+diff --git a/ui/console.c b/ui/console.c
+index c995abc..8877186 100644
 --- a/ui/console.c
 +++ b/ui/console.c
-@@ -181,6 +181,22 @@ static void console_hw_gl_unblock_timer(void *opaque)
+@@ -182,6 +182,22 @@ static void console_hw_gl_unblock_timer(void *opaque)
      warn_report("console: no gl-unblock within one second");
  }
  
@@ -64,7 +70,7 @@
  void qemu_console_hw_gl_block(QemuConsole *con, bool block)
  {
      uint64_t timeout;
-@@ -204,8 +220,17 @@ void qemu_console_hw_gl_block(QemuConsole *con, bool block)
+@@ -205,8 +221,17 @@ void qemu_console_hw_gl_block(QemuConsole *con, bool block)
          timeout = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
          timeout += 1000; /* one sec */
          timer_mod(con->gl_unblock_timer, timeout);
@@ -82,7 +88,7 @@
      }
  }
  
-@@ -437,6 +462,7 @@ qemu_console_finalize(Object *obj)
+@@ -438,6 +463,7 @@ qemu_console_finalize(Object *obj)
      assert(qemu_co_queue_empty(&c->dump_queue));
      g_clear_pointer(&c->surface, qemu_free_displaysurface);
      g_clear_pointer(&c->gl_unblock_timer, timer_free);
@@ -90,7 +96,7 @@
      g_clear_pointer(&c->ui_timer, timer_free);
      QTAILQ_REMOVE(&consoles, c, next);
  }
-@@ -459,6 +485,9 @@ qemu_console_init(Object *obj)
+@@ -460,6 +486,9 @@ qemu_console_init(Object *obj)
                                 dpy_set_ui_info_timer, c);
      c->gl_unblock_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
                                         console_hw_gl_unblock_timer, c);
@@ -100,6 +106,8 @@
      qemu_console_register(c);
  }
  
+diff --git a/ui/gtk-egl.c b/ui/gtk-egl.c
+index 0eec068..1166e94 100644
 --- a/ui/gtk-egl.c
 +++ b/ui/gtk-egl.c
 @@ -24,6 +24,33 @@
@@ -198,7 +206,7 @@
  {
      GdkWindow *window;
 @@ -71,12 +152,16 @@ void gd_egl_draw(VirtualConsole *vc)
-     int fence_fd;
+     EGLSyncKHR sync;
  #endif
      int ww, wh, pw, ph, gs;
 +    gboolean hidden;
@@ -217,7 +225,7 @@
 @@ -87,7 +172,11 @@ void gd_egl_draw(VirtualConsole *vc)
  #ifdef CONFIG_GBM
          if (dmabuf) {
-             if (!qemu_dmabuf_get_draw_submitted(dmabuf)) {
+             if (!vc->gfx.draw_submitted) {
 -                return;
 +                if (!gd_egl_forced_draw) {
 +                    return;
@@ -225,9 +233,9 @@
 +                /* Forced re-blit of the last completed frame; keep
 +                 * draw_submitted unchanged. */
              } else {
-                 qemu_dmabuf_set_draw_submitted(dmabuf, false);
+                 vc->gfx.draw_submitted = false;
              }
-@@ -119,7 +208,9 @@ void gd_egl_draw(VirtualConsole *vc)
+@@ -116,7 +205,9 @@ void gd_egl_draw(VirtualConsole *vc)
          surface_gl_setup_viewport(vc->gfx.gls, vc->gfx.ds, pw, ph);
          surface_gl_render_texture(vc->gfx.gls, vc->gfx.ds);
  
@@ -238,7 +246,7 @@
  
          gd_update_scale(vc, ww, wh,
                          surface_width(vc->gfx.ds),
-@@ -182,7 +273,12 @@ void gd_egl_refresh(DisplayChangeListener *dcl)
+@@ -176,7 +267,12 @@ void gd_egl_refresh(DisplayChangeListener *dcl)
      if (vc->gfx.glupdates) {
          vc->gfx.glupdates = 0;
          gd_egl_draw(vc);
@@ -251,15 +259,15 @@
  }
  
  void gd_egl_switch(DisplayChangeListener *dcl,
-@@ -340,6 +436,7 @@ void gd_egl_scanout_flush(DisplayChangeListener *dcl,
+@@ -337,6 +433,7 @@ EGLSyncKHR gd_egl_scanout_flush(DisplayChangeListener *dcl,
      int pw_widget, ph_widget, pw_surface, ph_surface;
      int ww_widget, wh_widget, ww_surface, wh_surface;
      int fbw, fbh;
 +    gboolean hidden;
  
      if (!vc->gfx.scanout_mode) {
-         return;
-@@ -352,6 +449,8 @@ void gd_egl_scanout_flush(DisplayChangeListener *dcl,
+         return sync;
+@@ -349,6 +446,8 @@ EGLSyncKHR gd_egl_scanout_flush(DisplayChangeListener *dcl,
                     vc->gfx.esurface, vc->gfx.ectx);
  
      window = gtk_widget_get_window(vc->gfx.drawing_area);
@@ -268,7 +276,7 @@
      gs = gdk_window_get_scale_factor(window);
      ww_widget = gdk_window_get_width(window);
      wh_widget = gdk_window_get_height(window);
-@@ -395,7 +494,9 @@ void gd_egl_scanout_flush(DisplayChangeListener *dcl,
+@@ -392,7 +491,9 @@ EGLSyncKHR gd_egl_scanout_flush(DisplayChangeListener *dcl,
      }
  #endif
  
@@ -276,12 +284,14 @@
 +    if (!hidden) {
 +        eglSwapBuffers(qemu_egl_display, vc->gfx.esurface);
 +    }
- }
  
- void gd_egl_flush(DisplayChangeListener *dcl,
+     return sync;
+ }
+diff --git a/ui/gtk.c b/ui/gtk.c
+index 8d312d6..6e85962 100644
 --- a/ui/gtk.c
 +++ b/ui/gtk.c
-@@ -800,6 +800,22 @@ void gd_update_monitor_refresh_rate(VirtualConsole *vc, GtkWidget *widget)
+@@ -812,6 +812,22 @@ void gd_update_monitor_refresh_rate(VirtualConsole *vc, GtkWidget *widget)
      GdkWindow *win = gtk_widget_get_window(widget);
      int refresh_rate;
  
@@ -304,7 +314,7 @@
      if (win) {
          GdkDisplay *dpy = gtk_widget_get_display(widget);
          GdkMonitor *monitor = gdk_display_get_monitor_at_window(dpy, win);
-@@ -1217,6 +1233,141 @@ static gboolean gd_touch_event(GtkWidget *widget, GdkEventTouch *touch,
+@@ -1229,6 +1245,141 @@ static gboolean gd_touch_event(GtkWidget *widget, GdkEventTouch *touch,
      return TRUE;
  }
  
@@ -446,7 +456,7 @@
  static const guint16 *gd_get_keymap(size_t *maplen, bool *xorgevdev)
  {
      GdkDisplay *dpy = gdk_display_get_default();
-@@ -2223,6 +2374,8 @@ static void gd_connect_vc_gfx_signals(VirtualConsole *vc)
+@@ -2330,6 +2481,8 @@ static void gd_connect_vc_gfx_signals(VirtualConsole *vc)
                           G_CALLBACK(gd_key_event), vc);
          g_signal_connect(vc->gfx.drawing_area, "touch-event",
                           G_CALLBACK(gd_touch_event), vc);
@@ -455,7 +465,7 @@
  
          g_signal_connect(vc->gfx.drawing_area, "enter-notify-event",
                           G_CALLBACK(gd_enter_event), vc);
-@@ -2395,6 +2548,7 @@ add_gfx_console(GtkDisplayState *s, QemuConsole *con)
+@@ -2503,6 +2656,7 @@ add_gfx_console(GtkDisplayState *s, QemuConsole *con)
                            GDK_BUTTON_RELEASE_MASK |
                            GDK_BUTTON_MOTION_MASK |
                            GDK_TOUCH_MASK |
