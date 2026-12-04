@@ -1,6 +1,6 @@
 #!/bin/bash
 # VMM_PAGE: host
-# VMM_FLAG: iommu-report
+# VMM_FLAG: iommu
 # VMM_NAME: IOMMU & VFIO readiness report
 # VMM_DESC: Dump IOMMU groups, drivers and VFIO readiness into prefix/state; paste-ready.
 # VMM_TICK: yes
@@ -12,7 +12,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../lib.sh"
 
 prefix=$(vmm_prefix)
-section "iommu-report"
+section "iommu"
 
 state="${VMM_STATE:-$prefix/state}"
 mkdir -p "$state" 2>/dev/null || warn "cannot create $state"
@@ -96,7 +96,7 @@ fi
 if [ -x /usr/local/sbin/vmm-vfio-ctl ]; then
     emit "helper: /usr/local/sbin/vmm-vfio-ctl installed (bind|unbind|status BDF)"
 else
-    emit "helper: vmm-vfio-ctl not installed (--tool=session-vfio adds it)"
+    emit "helper: vmm-vfio-ctl not installed (--tool=vfio adds it)"
 fi
 emit ""
 
@@ -112,4 +112,4 @@ fi
 
 emit ""
 emit "full report: $report"
-note "iommu-report: written $report"
+note "iommu: written $report"

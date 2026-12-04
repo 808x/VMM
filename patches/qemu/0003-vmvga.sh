@@ -11,4 +11,4 @@ SRC="${VMM_SOURCE_DIR:-}"
 [ -d "$TREE/hw" ] || { echo "vmvga: $TREE is not a QEMU tree" >&2; exit 1; }
 [ -d "$SRC/hw" ] || { echo "vmvga: source missing at ${SRC:-<unset>}" >&2; exit 1; }
 cp -a "$SRC/hw/." "$TREE/hw/"
-echo "merged vmvga overlay from $SRC"
+echo "-- merged vmvga overlay from $SRC"

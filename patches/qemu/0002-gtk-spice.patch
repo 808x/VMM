@@ -1,5 +1,5 @@
 # VMM_PAGE: qemu
-# VMM_FLAG: spicevirgl
+# VMM_FLAG: gtk-spice
 # VMM_NAME: SPICE alongside a GL console
 # VMM_DESC: Keep SPICE channels usable while a GL console is active.
 # VMM_TICK: yes

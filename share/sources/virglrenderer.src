@@ -1,0 +1,7 @@
+# VMM_PAGE: source
+# VMM_FLAG: virglrenderer
+# VMM_NAME: virglrenderer source
+# VMM_DESC: Upstream virglrenderer checkout staged by the qemu build.
+# VMM_SOURCE: virglrenderer
+# VMM_MODE: overlay
+# VMM_TREE: virglrenderer

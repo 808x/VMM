@@ -23,10 +23,10 @@ else
     warn "launcher missing: $prefix/launch.sh"
     rc=1
 fi
-if [ -d "$prefix/firmware/OVMF" ]; then
+if [ -d "$prefix/share/firmware/OVMF" ]; then
     for f in OVMF_CODE_4M.fd OVMF_VARS_4M.fd; do
-        [ -e "$prefix/firmware/OVMF/$f" ] ||
-            { warn "firmware missing: $prefix/firmware/OVMF/$f"; rc=1; }
+        [ -e "$prefix/share/firmware/OVMF/$f" ] ||
+            { warn "firmware missing: $prefix/share/firmware/OVMF/$f"; rc=1; }
     done
 fi
 if [ -e "$prefix/state/qemu" ] || [ -d "$prefix/qemu" ]; then

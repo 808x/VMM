@@ -1,0 +1,6 @@
+# VMM_PAGE: vendor
+# VMM_FLAG: virgl
+# VMM_NAME: virglrenderer staging
+# VMM_DESC: Build virglrenderer with Venus and export its pkg-config flags.
+# VMM_SOURCE: virglrenderer
+# VMM_RUN: stage_virgl

@@ -1,0 +1,10 @@
+# VMM_PAGE: vendor
+# VMM_FLAG: dxvk-native
+# VMM_NAME: dxvk-native prebuilt tarball
+# VMM_DESC: Vendored DXVK native libraries used by the vmvga D3D path.
+# VMM_OUT: share/vendor/dxvk-native-@VERSION@.tar.gz
+# VMM_CACHE: path
+# VMM_KEY: @VERSION@
+# VMM_SOURCE: dxvk-native
+# VMM_CMD: artifact_build_dxvk
+# VMM_RUN: do_dxvk

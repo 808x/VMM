@@ -1,6 +1,6 @@
 #!/bin/bash
 # VMM_PAGE: host
-# VMM_FLAG: session-vfio
+# VMM_FLAG: vfio
 # VMM_NAME: Session VFIO helper (host-global)
 # VMM_VAR: session_vfio
 # VMM_PHASE: post
@@ -20,7 +20,7 @@ note "installing vfio helper (host-global, opt-in)"
 install -d /usr/local/sbin
 install -m 0755 "$helper" /usr/local/sbin/vmm-vfio-ctl
 cat > /etc/sudoers.d/vmm-vfio <<'EOF'
-# Installed by VMM-git --tool=session-vfio. Grants device bind/unbind only.
+# Installed by VMM-git --tool=vfio. Grants device bind/unbind only.
 %libvirt ALL=(root) NOPASSWD: /usr/local/sbin/vmm-vfio-ctl
 EOF
 chmod 0440 /etc/sudoers.d/vmm-vfio

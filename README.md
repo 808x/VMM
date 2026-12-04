@@ -75,10 +75,10 @@ Host-global pieces (VFIO helper, sudoers, udev rule, AppArmor) are installed onc
 For unattended installs you can skip the menu by giving every component flag:
 
 ```sh
-./install.sh --qemu:bin=compile --qemu:patch=gtkegl,spicevirgl,vmvga,flexresize \
+./install.sh --qemu:bin=compile --qemu:patch=gtk-egl,gtk-spice,vmvga,vmvga-res \
              --virtmgr:bin=compile --virtmgr:patch=pci-menu,reparent,usb-cache,usb-menu \
              --ovmf:bin=compile --ovmf:patch=nomessage,nosplash \
-             --tool=libvirt-access,write-xml,verify,desktop-item
+             --tool=libvirt,xml,verify,desktop-item
 ```
 
 Resolve everything without changing anything:
@@ -120,13 +120,13 @@ The template pair (`share/examples/*.xml.in`) contains no guest-side addresses a
 
 ```sh
 ./install.sh --qemu:bin=compile|skip|link:/path/to/qemu-system-x86_64
-./install.sh --qemu:patch=gtkegl,spicevirgl,vmvga,flexresize
+./install.sh --qemu:patch=gtk-egl,gtk-spice,vmvga,vmvga-res
 ./install.sh --ovmf:bin=pull|compile|link|skip
 ./install.sh --ovmf:code=PATH --ovmf:vars=PATH
 ./install.sh --ovmf:patch=nomessage,nosplash
 ./install.sh --virtmgr:bin=compile|skip|link:/usr/bin/virt-manager
 ./install.sh --virtmgr:patch=pci-menu,reparent,usb-cache,usb-menu
-./install.sh --tool=deps,session-vfio,write-xml,libvirt-access,iommu-report,verify,desktop-item,clean-sources
+./install.sh --tool=deps,vfio,xml,libvirt,iommu,verify,desktop-item,clean-sources
 ./install.sh --list-patches
 ./install.sh --dry-run
 ./install.sh --update                 # resolve new upstream locks
@@ -142,10 +142,10 @@ Patch names are the flag names from `--list-patches`. An empty `--*:patch=` mean
 
 | Flag | What it does |
 | --- | --- |
-| `gtkegl` | Re-blit on focus arrival and skip EGL swaps on hidden windows, so a reparented or unmapped GL console does not wedge. |
-| `spicevirgl` | Exempt the SPICE display channel from the GL compatibility probe, keeping agent, USB and clipboard channels alive alongside a GL console. |
+| `gtk-egl` | Re-blit on focus arrival and skip EGL swaps on hidden windows, so a reparented or unmapped GL console does not wedge. |
+| `gtk-spice` | Exempt the SPICE display channel from the GL compatibility probe, keeping agent, USB and clipboard channels alive alongside a GL console. |
 | `vmvga` | Merge the qemu-vmvga overlay: VMware SVGA 3D with host-side DXVK rendering and the vmport RPC extensions it needs. |
-| `flexresize` | Host-driven guest resolution: `disp-width`/`disp-height` properties, topology registers and bounded `Resolution_Set` delivery over the TCLO channel. Depends on `vmvga`; it patches the overlay tree, not upstream QEMU. |
+| `vmvga-res` | Host-driven guest resolution: `disp-width`/`disp-height` properties, topology registers and bounded `Resolution_Set` delivery over the TCLO channel. Depends on `vmvga`; it patches the overlay tree, not upstream QEMU. |
 
 ### virt-manager patches
 
@@ -168,10 +168,10 @@ Patch names are the flag names from `--list-patches`. An empty `--*:patch=` mean
 | Page | Flag | What it does |
 | --- | --- | --- |
 | host | `deps` | Install build and runtime packages (sudo). |
-| host | `session-vfio` | Install the opt-in root helper, udev rule and sudoers entry for session-mode VFIO. |
-| host | `write-xml` | Render the example domains into the prefix. |
-| host | `libvirt-access` | AppArmor rules, prefix ownership and parent traversal for libvirtd. |
-| host | `iommu-report` | Dump IOMMU groups, drivers and VFIO readiness into `prefix/state/iommu-report.txt`, ready to paste into a VFIO thread. |
+| host | `vfio` | Install the opt-in root helper, udev rule and sudoers entry for session-mode VFIO. |
+| host | `xml` | Render the example domains into the prefix. |
+| host | `libvirt` | AppArmor rules, prefix ownership and parent traversal for libvirtd. |
+| host | `iommu` | Dump IOMMU groups, drivers and VFIO readiness into `prefix/state/iommu-report.txt`, ready to paste into a VFIO thread. |
 | after | `verify` | Check launcher, QEMU and firmware paths. |
 | after | `desktop-item` | Write `vmm.desktop` so the app appears in the desktop menu. |
 | after | `clean-sources` | Delete the source cache and build outputs. |
@@ -188,7 +188,7 @@ install.sh              orchestration, flags, TUI
 tools/build.sh          patch discovery/order, engine builds, dxvk staging
 tools/upstreams.conf    pinned URLs, floors and locks
 patches/                one directory per engine; metadata in file headers
-share/examples/         profile.conf.in and the two domain templates
+share/examples/         profile.conf.in and the three domain templates
 share/bin/              vmm-qemu, vmm-define
 share/vendor/           dxvk-native prebuilt tarball, embed shim source
 share/firmware/OVMF/    bundled firmware
@@ -207,7 +207,7 @@ prefix/
   bin/qemu-system-x86_64    QEMU 11.1.3 + patches
   lib/                      virglrenderer + dxvk-native 3.1.1 (prebuilt)
   libexec/                  virgl_render_server, qemu-embed-shim.so
-  firmware/OVMF/            OVMF CODE/VARS
+  share/firmware/OVMF/      OVMF CODE/VARS
   share/examples/           rendered domain XML
   state/ run/               UUID state and runtime files
 ```

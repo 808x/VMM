@@ -515,6 +515,26 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         self._gtk_viewport.connect("focus-in-event", self._on_console_focus_event)
         self._gtk_viewport.connect("button-press-event", self._on_console_focus_event)
 
+    def _embed_container(self, lib, xd, gwin, w, h):
+        """A plain X container inside the viewport, sized by us.
+
+        Reparenting QEMU straight into GTK's viewport window makes GTK and
+        X fight over its size on every layout: the guest's mode and the
+        drawable disagree by a pixel or two (jitter), and a stale allocation
+        leaves the guest on 640x480 with no DISPLAY_CHANGED. GTK only sizes
+        the viewport; we size this container and the QEMU child inside it.
+        """
+        if getattr(self, "_embed_container_xid", 0):
+            return self._embed_container_xid
+        parent = lib.XCreateSimpleWindow(xd, gwin.get_xid(), 0, 0, w, h,
+                                         0, 0, 0)
+        if not parent:
+            return 0
+        lib.XMapWindow(xd, parent)
+        lib.XFlush(xd)
+        self._embed_container_xid = parent
+        return parent
+
     def _reparent_gtk_window(self, map_window=True):
         if not self._qemu_xid or not self._gtk_viewport:
             return False
@@ -530,13 +550,18 @@ class GtkEmbedSpiceViewer(SpiceViewer):
             return False
 
         lib = _xlib()
+        alloc = viewport.get_allocation()
+        w = alloc.width if alloc.width > 1 else 640
+        h = alloc.height if alloc.height > 1 else 480
         with xerr_guard():
             xd = _xdisplay(viewport.get_display())
             if not xd:
                 return False
+            parent = self._embed_container(lib, xd, gwin, w, h)
+            if not parent:
+                return False
             lib.XUnmapWindow(xd, self._qemu_xid)
-            if not lib.XReparentWindow(xd, self._qemu_xid,
-                                       gwin.get_xid(), 0, 0):
+            if not lib.XReparentWindow(xd, self._qemu_xid, parent, 0, 0):
                 return False
             self._reparented = True
 
@@ -595,6 +620,9 @@ class GtkEmbedSpiceViewer(SpiceViewer):
             xd = _xdisplay(viewport.get_display())
             if not xd:
                 return
+            container = getattr(self, "_embed_container_xid", 0)
+            if container:
+                lib.XResizeWindow(xd, container, alloc.width, alloc.height)
             lib.XResizeWindow(xd, self._qemu_xid, alloc.width, alloc.height)
             lib.XFlush(xd)
 
@@ -646,6 +674,7 @@ class GtkEmbedSpiceViewer(SpiceViewer):
                 pass
             self._resize_widget = None
 
+        xd = None
         try:
             viewport = self._gtk_viewport
             lib = _xlib()
@@ -665,6 +694,13 @@ class GtkEmbedSpiceViewer(SpiceViewer):
             log.error("Error unparenting QEMU window: %s", e)
         finally:
             self._reparented = False
+            container = getattr(self, "_embed_container_xid", 0)
+            if xd and container:
+                try:
+                    lib.XDestroyWindow(xd, container)
+                except Exception:
+                    pass
+                self._embed_container_xid = 0
 
     def _find_qemu_window_xid_raw(self, pid):
         lib = _xlib()

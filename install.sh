@@ -1670,56 +1670,17 @@ build_component() {
 
 
 install_firmware() {
-    case "$ovmf_mode" in
-        build)
-            [ -d "$BUILD/ovmf" ] || die "built OVMF images missing from $BUILD/ovmf"
-            note "installing built OVMF"
-            mkdir -p "$prefix/firmware/OVMF"
-            cp -a "$BUILD/ovmf/." "$prefix/firmware/OVMF/"
-            vmm_link_or_copy OVMF_CODE_4M.secboot.fd "$prefix/firmware/OVMF/OVMF_CODE_4M.ms.fd"
-            ;;
-        bundle)
-            if [ -d "$DIR/share/firmware" ]; then
-                mkdir -p "$prefix/firmware"
-                cp -a "$DIR/share/firmware/." "$prefix/firmware/"
-            else
-                warn "bundled firmware missing from $DIR/share/firmware"
-            fi
-            ;;
-        link)
-            note "linking OVMF from $ovmf_code and $ovmf_vars"
-            mkdir -p "$prefix/firmware/OVMF"
-            vmm_link_or_copy "$ovmf_code" "$prefix/firmware/OVMF/OVMF_CODE_4M.fd"
-            vmm_link_or_copy "$ovmf_vars" "$prefix/firmware/OVMF/OVMF_VARS_4M.fd"
-            ;;
-        skip|"") ;;
-    esac
+    VMM_PREFIX="$prefix" VMM_BUILD="$BUILD" \
+    VMM_OVMF_MODE="$ovmf_mode" VMM_OVMF_CODE="$ovmf_code" \
+    VMM_OVMF_VARS="$ovmf_vars" \
+        "$DIR/tools/build.sh" artifact firmware ||
+        die "firmware install failed"
 }
 
 build_embed_shim() {
-    local cc=${CC:-cc} flags="" name src out
-    if ! command -v "$cc" >/dev/null 2>&1; then
-        warn "embed shim skipped: no C compiler ($cc)"
-        return
-    fi
-    if command -v pkg-config >/dev/null 2>&1; then
-        flags=$(pkg-config --cflags --libs x11 2>/dev/null || true)
-    fi
-    [ -n "$flags" ] || flags=-lX11
-    # qemu-embed-shim holds the GTK console map; reims-embed-shim holds
-    # the SDL window the reims-vgpu library opens instead.
-    for name in qemu reims; do
-        src="$DIR/share/vendor/${name}-embed-shim.c"
-        out="$prefix/libexec/${name}-embed-shim.so"
-        [ -f "$src" ] || { warn "embed shim source missing: $src"; continue; }
-        # shellcheck disable=SC2086
-        if "$cc" -O2 -fPIC -shared -o "$out" "$src" $flags -pthread; then
-            note "embed shim: $out"
-        else
-            rm -f "$out"
-            warn "$name embed shim build failed; X11 embedding may be unavailable"
-        fi
-    done
+    VMM_PREFIX="$prefix" CC="${CC:-cc}" \
+        "$DIR/tools/build.sh" artifact qemu-shim ||
+        die "embed shim build failed"
 }
 
 install_launchers() {

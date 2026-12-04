@@ -1,0 +1,6 @@
+# VMM_PAGE: source
+# VMM_FLAG: reims
+# VMM_NAME: reims upstream source
+# VMM_DESC: Upstream reims checkout used by the vendor reims artifact.
+# VMM_SOURCE: reims
+# VMM_MODE: artifact

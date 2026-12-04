@@ -1,0 +1,5 @@
+# VMM_PAGE: vendor
+# VMM_FLAG: firmware
+# VMM_NAME: OVMF firmware install
+# VMM_DESC: Install built, bundled or linked OVMF images into the prefix.
+# VMM_RUN: artifact_install_firmware

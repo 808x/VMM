@@ -4286,7 +4286,7 @@ new file mode 100644
 index 000000000..db10858b6
 --- /dev/null
 +++ b/hw/display/reims-graphics-pci.c
-@@ -0,0 +1,2836 @@
+@@ -0,0 +1,2844 @@
 +/*
 + * QEMU reims-graphics device, PCI 1234:5247
 + *
@@ -5674,9 +5674,16 @@ index 000000000..db10858b6
 +    piece = REIMS_GRAPHICS_POOL_PIECE(object_new(TYPE_REIMS_GRAPHICS_POOL_PIECE));
 +    piece->s = s;
 +    piece->gpa = ask->gpa;
-+    memory_region_init_ram_ptr(&piece->mr, OBJECT(piece),
++    memory_region_init_ram_device_ptr(&piece->mr, OBJECT(piece),
 +                               "reims-graphics-pci.pool-piece", ask->size,
 +                               ask->host);
++    /*
++     * VFIO's container maps every guest-RAM region for every assigned
++     * device. These pool pieces alias host pointers the IOMMU cannot pin,
++     * and a failed dma_map tears down the whole container. No assigned
++     * device DMAs them, so keep them out of VFIO's mapping.
++     */
++    memory_region_set_skip_iommu_map(&piece->mr, true);
 +    /*
 +     * Inside the add's transaction: on its own, set_unmergeable commits
 +     * (and renders every flat view) for a region that is in none yet.
@@ -6994,8 +7001,9 @@ index 000000000..db10858b6
 +                     PCI_BASE_ADDRESS_SPACE_MEMORY, &s->doorbells);
 +
 +    base = rvg_graphics_device_region(s->device, &size);
-+    memory_region_init_ram_ptr(&s->region, OBJECT(dev),
++    memory_region_init_ram_device_ptr(&s->region, OBJECT(dev),
 +                               "reims-graphics-pci.region", size, base);
++    memory_region_set_skip_iommu_map(&s->region, true);
 +    pci_register_bar(dev, RVG_GRAPHICS_PCI_BAR_REGION,
 +                     PCI_BASE_ADDRESS_SPACE_MEMORY |
 +                     PCI_BASE_ADDRESS_MEM_TYPE_64 |

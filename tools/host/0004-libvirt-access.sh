@@ -1,6 +1,6 @@
 #!/bin/bash
 # VMM_PAGE: host
-# VMM_FLAG: libvirt-access
+# VMM_FLAG: libvirt
 # VMM_NAME: Grant libvirt access to this prefix
 # VMM_VAR: libvirt_access
 # VMM_TICK: yes

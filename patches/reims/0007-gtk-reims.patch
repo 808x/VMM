@@ -1,0 +1,848 @@
+# VMM_PAGE: reims
+# VMM_FLAG: gtk-reims
+# VMM_NAME: Reims GTK Vulkan surface presentation
+# VMM_DESC: Present reims frames into QEMU's GTK window through the shared Vulkan pipeline.
+# VMM_TICK: no
+# VMM_DEPS: -
+# VMM_INSTALL: modules/gtk_present.rs:virtManager/details
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 106e75ec2..01bf052d7 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -213,6 +213,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+ [[package]]
+ name = "metal2vulkan"
+ version = "0.2.0"
++source = "git+https://github.com/steelbrain/metal2vulkan?rev=0b0ac58eb0f69ed3b37007fbdf3b135a46f90699#0b0ac58eb0f69ed3b37007fbdf3b135a46f90699"
+ dependencies = [
+  "ash",
+  "metal2vulkan-air",
+@@ -223,6 +224,7 @@ dependencies = [
+ [[package]]
+ name = "metal2vulkan-air"
+ version = "0.2.0"
++source = "git+https://github.com/steelbrain/metal2vulkan?rev=0b0ac58eb0f69ed3b37007fbdf3b135a46f90699#0b0ac58eb0f69ed3b37007fbdf3b135a46f90699"
+ dependencies = [
+  "sha2 0.11.1",
+ ]
+@@ -230,6 +232,7 @@ dependencies = [
+ [[package]]
+ name = "metal2vulkan-runtime"
+ version = "0.2.0"
++source = "git+https://github.com/steelbrain/metal2vulkan?rev=0b0ac58eb0f69ed3b37007fbdf3b135a46f90699#0b0ac58eb0f69ed3b37007fbdf3b135a46f90699"
+ dependencies = [
+  "ash",
+  "libc",
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index f73543721..c71c055a2 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -942,6 +942,21 @@ RvgStatus rvg_graphics_device_read_display_at(RvgGraphicsDevice *device,
+ RvgDisplayCoord rvg_graphics_device_cursor_position_at(const RvgGraphicsDevice *device,
+                                                        uint32_t display);
+ 
++// GTK Xlib surface presentation (Xlib). Present frames directly into a GTK
++// widget's X11 window, bypassing QEMU's console readback. The surface is inert
++// until set; clear before the window is destroyed.
++// Returns RVG_OK on success, RVG_ERR_INVALID_ARGUMENT if display is out of
++// bounds, RVG_ERR_NOT_SUPPORTED if the platform cannot create an Xlib surface.
++RvgStatus rvg_graphics_device_set_gtk_surface(RvgGraphicsDevice *device,
++    uint32_t display, void *xdisplay, uint64_t xid, uint16_t width,
++    uint16_t height);
++
++RvgStatus rvg_graphics_device_clear_gtk_surface(RvgGraphicsDevice *device,
++    uint32_t display);
++
++/// Returns the number of displays (reads) in the device.
++size_t rvg_graphics_device_reads_len(RvgGraphicsDevice *device);
++
+ #ifdef __cplusplus
+ }  // extern "C"
+ #endif  // __cplusplus
+diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
+index 89ab1d0ba..5d53b620c 100644
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -1180,5 +1180,66 @@ pub unsafe extern "C" fn rvg_graphics_device_cursor_position_at(
+     })
+ }
+ 
++/// Set the GTK Xlib surface for `display`. Called from QEMU when the GTK
++/// drawing area is realized. Creates a Vulkan Xlib surface on the library's
++/// instance and installs a `GtkSurfaceScreen` that presents through it.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_graphics_device_set_gtk_surface(
++    device: *mut RvgGraphicsDevice,
++    display: u32,
++    xdisplay: *mut std::ffi::c_void,
++    xid: u64,
++    width: u16,
++    height: u16,
++) -> RvgStatus {
++    unsafe {
++        if device.is_null() || width == 0 || height == 0 || xdisplay.is_null() || xid == 0 {
++            return RVG_ERR_INVALID_ARGUMENT;
++        }
++        let device = &*device;
++        let inner = &device.device;
++        if display >= (*inner).display_count() {
++            return RVG_ERR_INVALID_ARGUMENT;
++        }
++        (*inner).set_gtk_surface(display, xdisplay, xid, width, height)
++    }
++}
++
++/// Returns the number of displays (reads) in the device.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_graphics_device_reads_len(
++    device: *mut RvgGraphicsDevice,
++) -> usize {
++    unsafe {
++        if device.is_null() {
++            return 0;
++        }
++        let device = &*device;
++        let inner = &device.device;
++        (*inner).reads_len()
++    }
++}
++
++/// Clear the GTK surface for `display`. Called from QEMU when the widget is
++/// unrealized or the console closes. Reverts to a headless screen so reads
++/// still answer.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_graphics_device_clear_gtk_surface(
++    device: *mut RvgGraphicsDevice,
++    display: u32,
++) -> RvgStatus {
++    unsafe {
++        if device.is_null() {
++            return RVG_ERR_INVALID_ARGUMENT;
++        }
++        let device = &*device;
++        let inner = &device.device;
++        if display >= (*inner).display_count() {
++            return RVG_ERR_INVALID_ARGUMENT;
++        }
++        (*inner).clear_gtk_surface(display)
++    }
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
+index 315aa8183..159678e47 100644
+--- a/crates/reims-vgpu-window/src/lib.rs
++++ b/crates/reims-vgpu-window/src/lib.rs
+@@ -72,7 +72,7 @@ pub use config::{
+     WheelFn, WindowCallbacks, WindowConfig,
+ };
+ pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, PixelRect, Window};
+-pub use present::{Drawn, Presenter, VulkanTarget};
++pub use present::{Drawn, Presenter, Presenting, VulkanTarget, RETRY};
+ pub use screens::HostScreen;
+ 
+ #[cfg(test)]
+diff --git a/crates/reims-vgpu-window/src/present.rs b/crates/reims-vgpu-window/src/present.rs
+index 6536e891b..56c55ff7d 100644
+--- a/crates/reims-vgpu-window/src/present.rs
++++ b/crates/reims-vgpu-window/src/present.rs
+@@ -29,7 +29,7 @@ use crate::handle::{DrawnCursor, DrawnOverlay, PixelRect};
+ /// waited for one, up to 33 ms, and drawn as soon as the presentation engine gave one back
+ /// (`reims_vgpu_vulkan::swapchain`): where the engine has every image queued or shown, the draws
+ /// follow the screen's pace, not this one.
+-pub(crate) const RETRY: Duration = Duration::from_millis(8);
++pub const RETRY: Duration = Duration::from_millis(8);
+ 
+ /// How many presenters in a row the render thread makes again after one ends, with no frame
+ /// presented between: past that, the window stays as it is.
+@@ -107,7 +107,7 @@ pub trait VulkanTarget {
+ /// A render thread's presenter, made of the sink at the first draw and made again after one ends,
+ /// up to [`RENEWALS`] times in a row (the module doc).
+ #[derive(Default)]
+-pub(crate) struct Presenting {
++pub struct Presenting {
+     /// The presenter, once made.
+     presenter: Option<Box<dyn Presenter>>,
+     /// The window stays as it is: the sink made no presenter, the presenters ended too many
+@@ -119,13 +119,13 @@ pub(crate) struct Presenting {
+ 
+ impl Presenting {
+     /// Whether the next draw needs a presenter made first ([`Presenting::make`]).
+-    pub(crate) fn needs_presenter(&self) -> bool {
++    pub fn needs_presenter(&self) -> bool {
+         !self.ended && self.presenter.is_none()
+     }
+ 
+     /// Makes the presenter with `make`, the sink's: where it makes none, the window stays as it
+     /// is.
+-    pub(crate) fn make(&mut self, make: impl FnOnce() -> Option<Box<dyn Presenter>>) {
++    pub fn make(&mut self, make: impl FnOnce() -> Option<Box<dyn Presenter>>) {
+         self.presenter = make();
+         self.ended |= self.presenter.is_none();
+     }
+@@ -139,14 +139,14 @@ impl Presenting {
+             reason = "only Linux's window draws an overlay it must know shows"
+         )
+     )]
+-    pub(crate) fn is_ended(&self) -> bool {
++    pub fn is_ended(&self) -> bool {
+         self.ended
+     }
+ 
+     /// Has the presenter draw the current frame into an image of `drawable` pixels, `scale` of
+     /// them a point, over `region`, with `cursor` and `overlay` over it: whether to draw again
+     /// after [`RETRY`] (no image came in time). Nothing without a presenter.
+-    pub(crate) fn draw(
++    pub fn draw(
+         &mut self,
+         drawable: (u64, u64),
+         scale: f64,
+diff --git a/crates/reims-vgpu/Cargo.toml b/crates/reims-vgpu/Cargo.toml
+index 1892a70e9..15bff3501 100644
+--- a/crates/reims-vgpu/Cargo.toml
++++ b/crates/reims-vgpu/Cargo.toml
+@@ -17,10 +17,11 @@ macos-sdl = ["reims-vgpu-window/macos-sdl"]
+ testkit = ["reims-vgpu-vulkan/testkit"]
+ # Kept for the builds that name it (`--features vulkan`): the Vulkan platform is the library's only
+ # one, everywhere, so the feature changes nothing.
+-vulkan = []
++vulkan = ["ash"]
+ 
+ [dependencies]
+ reims-vgpu-window.workspace = true
++ash = { workspace = true, optional = true }
+ # The reims-graphics device's host video: its runtime, which the video arms run on (`video`), and
+ # on Linux the arms' VA-API and NVDEC (`graphics::vaapi`, `graphics::nvidia`).
+ reims-vgpu-video.workspace = true
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 9ce42b2b6..b3e858b57 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -187,6 +187,8 @@ mod gather;
+ #[cfg(target_os = "linux")]
+ mod nvidia;
+ mod present;
++#[cfg(feature = "vulkan")]
++mod gtk_present;
+ mod read;
+ mod rt_window;
+ mod sink;
+@@ -529,6 +531,12 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
+     /// The host's reads of what each display shows ([`GraphicsDevice::read_display_at`]),
+     /// display `i`'s at index `i`.
+     reads: Vec<DisplayRead<P>>,
++    /// The slot holding each display's screen, swapped by the GTK backend.
++    #[cfg(feature = "vulkan")]
++    screen_slots: Vec<Arc<Mutex<Arc<dyn Screen>>>>,
++    /// The GTK presenter installed on each display, if any.
++    #[cfg(feature = "vulkan")]
++    gtk_screens: Vec<Mutex<Option<Arc<gtk_present::GtkSurfaceScreen>>>>,
+     /// The stage-3 decoder's state while it lives: once the device ended, what holds the GPU
+     /// device until its threads, its objects and their GPU work let go ([`ENDING`]).
+     ending: Weak<GraphicsControl<P>>,
+@@ -1068,6 +1076,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             let mut by_display = Vec::with_capacity(count);
+             let mut windows = Vec::new();
+             let mut screens: Vec<Box<dyn Screen>> = Vec::with_capacity(count);
++            #[cfg(feature = "vulkan")]
++            let mut screen_slots = Vec::with_capacity(count);
++            #[cfg(feature = "vulkan")]
++            let mut gtk_screens = Vec::with_capacity(count);
+             let mut reads = Vec::with_capacity(count);
+             let mut first_shown = None;
+             for (display, window_config) in window_configs.into_iter().enumerate() {
+@@ -1109,8 +1121,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+                     displays,
+                 ));
+                 first_shown.get_or_insert(shown);
++                let slot = Arc::new(Mutex::new(screen));
++                #[cfg(feature = "vulkan")]
++                {
++                    screen_slots.push(Arc::clone(&slot));
++                    gtk_screens.push(Mutex::new(None));
++                }
+                 screens.push(Box::new(SharedScreen {
+-                    screen,
++                    screen: slot,
+                     cursor: Arc::clone(&cursors[display]),
+                 }));
+             }
+@@ -1133,6 +1151,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+                 #[cfg(test)]
+                 shown,
+                 reads,
++                #[cfg(feature = "vulkan")]
++                screen_slots,
++                #[cfg(feature = "vulkan")]
++                gtk_screens,
+                 pool: shared_pool,
+                 platform: PhantomData,
+             })
+@@ -1289,6 +1311,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+         u32::try_from(self.reads.len()).unwrap_or(u32::MAX)
+     }
+ 
++    /// Number of displays' reads, display `i`'s at index `i`.
++    pub fn reads_len(&self) -> usize {
++        self.reads.len()
++    }
++
+     /// A 32-bit read of BAR 0 at `offset`.
+     pub fn mmio_read(&self, offset: u64) -> u32 {
+         entry::run(|_| self.device.mmio_read(offset))
+@@ -1350,6 +1377,88 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             (self.cursors.get(display as usize)).map_or((0, 0), |cursor| cursor.position())
+         })
+     }
++
++    /// Install a GTK presenter on `display`. QEMU calls this again on resize; the
++    /// existing presenter is kept so its swapchain survives the size change.
++    #[cfg(feature = "vulkan")]
++    pub fn set_gtk_surface(
++        &self,
++        display: u32,
++        xdisplay: *mut std::ffi::c_void,
++        xid: u64,
++        width: u16,
++        height: u16,
++    ) -> u32 {
++        if display as usize >= self.reads.len() {
++            return 1;
++        }
++        let head = &self.reads[display as usize];
++        {
++            let installed = self.gtk_screens[display as usize].lock();
++            if let Some(gtk) = installed.as_ref() {
++                gtk.resize(width, height);
++                return 0;
++            }
++        }
++        let screen = match gtk_present::GtkSurfaceScreen::new(
++            &head.platform,
++            &head.region,
++            &head.shown,
++            &head.presented,
++            xdisplay,
++            xid,
++            width,
++            height,
++        ) {
++            Ok(screen) => screen,
++            Err(e) => {
++                log::error!(target: "reims_vgpu_gtk", "no GTK surface: {e}");
++                return 2;
++            }
++        };
++        head.presented.set_frame_wake(screen.frame_waker());
++        let inner: Arc<dyn Screen> = screen.clone();
++        *head.screen.lock() = Arc::clone(&inner);
++        *self.screen_slots[display as usize].lock() = inner;
++        *self.gtk_screens[display as usize].lock() = Some(screen);
++        0
++    }
++
++    /// Remove `display`'s GTK presenter, restoring the headless screen.
++    #[cfg(feature = "vulkan")]
++    pub fn clear_gtk_surface(&self, display: u32) -> u32 {
++        if display as usize >= self.reads.len() {
++            return 1;
++        }
++        let head = &self.reads[display as usize];
++        *head.presented.frame_wake.lock() = None;
++        let screen: Arc<dyn Screen> = Arc::new(HeadlessScreen {
++            shown: Arc::clone(&head.shown),
++        });
++        *head.screen.lock() = Arc::clone(&screen);
++        *self.screen_slots[display as usize].lock() = screen;
++        *self.gtk_screens[display as usize].lock() = None;
++        0
++    }
++
++    /// Clear the GTK surface for `display` (stub when vulkan feature is disabled).
++    #[cfg(not(feature = "vulkan"))]
++    pub fn set_gtk_surface(
++        &self,
++        _display: u32,
++        _xdisplay: *mut std::ffi::c_void,
++        _xid: u64,
++        _width: u16,
++        _height: u16,
++    ) -> u32 {
++        2 // RVG_ERR_UNSUPPORTED
++    }
++
++    /// Clear the GTK surface for `display` (stub when vulkan feature is disabled).
++    #[cfg(not(feature = "vulkan"))]
++    pub fn clear_gtk_surface(&self, _display: u32) -> u32 {
++        2 // RVG_ERR_UNSUPPORTED
++    }
+ }
+ 
+ impl<P: ApiPlatform> Drop for GraphicsDevice<P> {
+@@ -1768,6 +1877,9 @@ pub(crate) struct Presented<P: Platform> {
+     surface_id: AtomicU32,
+     /// The window, once it has opened.
+     window: OnceLock<Arc<Window>>,
++    /// Wakes the presenter on a guest present (SDL's `Window::new_frame`, or the GTK
++    /// render thread), so frames are not only drawn on the refresh timer.
++    frame_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+     /// A surface of a format the sink cannot draw was logged.
+     refused: AtomicBool,
+     /// The presents' answers, owed until the device's display shows them.
+@@ -1790,6 +1902,11 @@ impl<P: Platform> Default for Presented<P> {
+ }
+ 
+ impl<P: Platform> Presented<P> {
++    /// Register the presenter's frame wake (SDL window or GTK surface).
++    pub(crate) fn set_frame_wake(&self, wake: impl Fn() + Send + Sync + 'static) {
++        *self.frame_wake.lock() = Some(Arc::new(wake));
++    }
++
+     /// Nothing shown yet: the scanout, with every colour stage off; the presents' timing lines
+     /// read `now`, the platform's monotonic clock.
+     fn new(now: compile::Now) -> Self {
+@@ -1799,6 +1916,7 @@ impl<P: Platform> Presented<P> {
+             holds: Mutex::default(),
+             surface_id: AtomicU32::new(0),
+             window: OnceLock::new(),
++            frame_wake: Mutex::new(None),
+             refused: AtomicBool::new(false),
+             formats: Mutex::new(None),
+             answers: PresentAnswers::new(now),
+@@ -1921,6 +2039,9 @@ impl<P: Platform> Presented<P> {
+             }
+             None => self.answers.answered_at_show(answer, taken),
+         }
++        if let Some(wake) = self.frame_wake.lock().clone() {
++            wake();
++        }
+         hold
+     }
+ 
+@@ -5153,41 +5274,41 @@ impl Screen for HeadlessScreen {
+ /// The device's [`Screen`]: each call goes to the screen it holds, which the host's reads of
+ /// the display share, and the cursor's to the host as well ([`HostCursor`]).
+ struct SharedScreen {
+-    /// The window's screen, or the headless one.
+-    screen: Arc<dyn Screen>,
++    /// The window's, headless or GTK screen; swappable by the GTK backend.
++    screen: Arc<Mutex<Arc<dyn Screen>>>,
+     /// The cursor as the host is told it.
+     cursor: Arc<HostCursor>,
+ }
+ 
+ impl Screen for SharedScreen {
+     fn mode(&self) -> Mode {
+-        self.screen.mode()
++        self.screen.lock().mode()
+     }
+ 
+     fn scanout(&self, scanout: Option<Scanout>) {
+         let (offset, span) = scanout.map(|s| (s.offset, s.span())).unzip();
+         let (span, at) = (span.unwrap_or(0), trail::Held::at(None, offset));
+         trail::record(trail::Kind::Scanout { span }, at);
+-        self.screen.scanout(scanout);
++        self.screen.lock().scanout(scanout);
+     }
+ 
+     fn present(&self) {
+-        self.screen.present();
++        self.screen.lock().present();
+     }
+ 
+     fn cursor_image(&self, image: Option<CursorImage>) {
+         self.cursor.image(image.as_ref());
+-        self.screen.cursor_image(image);
++        self.screen.lock().cursor_image(image);
+     }
+ 
+     fn cursor_moved(&self, x: i32, y: i32, visible: bool) {
+         self.cursor.moved(x, y, visible);
+-        self.screen.cursor_moved(x, y, visible);
++        self.screen.lock().cursor_moved(x, y, visible);
+     }
+ 
+     fn power(&self, on: bool) {
+         self.cursor.power(on);
+-        self.screen.power(on);
++        self.screen.lock().power(on);
+     }
+ }
+ 
+diff --git a/crates/reims-vgpu/src/graphics/gtk_present.rs b/crates/reims-vgpu/src/graphics/gtk_present.rs
+new file mode 100644
+index 000000000..491bf38a7
+--- /dev/null
++++ b/crates/reims-vgpu/src/graphics/gtk_present.rs
+@@ -0,0 +1,284 @@
++//! GTK Xlib surface presentation.
++//!
++//! The Vulkan work (swapchain, scanout draw, present fences, device loss) stays in
++//! the shared `RtSwapchain` / `RtPresenter` / `ScanoutDraw` pipeline. This module
++//! supplies QEMU's GTK X11 window as a `VulkanTarget` and drives the shared
++//! presenter on guest frame arrival, as reims' SDL window does.
++
++use std::ffi::c_void;
++use std::sync::atomic::Ordering;
++use std::sync::{Arc, Condvar};
++
++use ash::vk;
++use reims_vgpu_vulkan::core::sync::Mutex;
++use reims_vgpu_window::{FrameSink, PixelRect, Presenting, VulkanTarget, RETRY};
++
++use super::{CursorImage, Mode, Presented, Region, Scanout, Screen, Shown};
++use crate::platform::ApiPlatform;
++
++/// The drawable size QEMU last supplied, rounded as `geometry::offered_mode` does.
++struct GtkDrawable {
++    width: u16,
++    height: u16,
++}
++
++impl GtkDrawable {
++    fn mode(&self, refresh_mhz: u32) -> Mode {
++        let w = (u64::from(self.width) & !15).max(1);
++        let h = (u64::from(self.height) & !1).max(1);
++        Mode {
++            width: u32::try_from(w).unwrap_or(u32::MAX),
++            height: u32::try_from(h).unwrap_or(u32::MAX),
++            refresh_mhz,
++            scale_120ths: 120,
++        }
++    }
++}
++
++/// An X11 `Display*` is process-global and outlives the surface.
++struct XDisplayPtr(*mut c_void);
++
++// SAFETY: Xlib's Display is process-global; no thread owns or frees it here.
++unsafe impl Send for XDisplayPtr {}
++unsafe impl Sync for XDisplayPtr {}
++
++struct GtkTarget {
++    xdisplay: XDisplayPtr,
++    xid: u64,
++}
++
++impl VulkanTarget for GtkTarget {
++    fn create_surface(
++        &self,
++        get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
++        instance: vk::Instance,
++    ) -> Option<vk::SurfaceKHR> {
++        let addr = unsafe { get_instance_proc_addr(instance, c"vkCreateXlibSurfaceKHR".as_ptr()) };
++        let create: vk::PFN_vkCreateXlibSurfaceKHR = unsafe { std::mem::transmute(addr?) };
++        let info = vk::XlibSurfaceCreateInfoKHR::default()
++            .window(self.xid)
++            .dpy(self.xdisplay.0 as *mut vk::Display);
++        let mut surface = vk::SurfaceKHR::null();
++        let res = unsafe { create(instance, &info, std::ptr::null(), &mut surface) };
++        (res == vk::Result::SUCCESS).then_some(surface)
++    }
++}
++
++struct FrameSignal {
++    pending: std::sync::Mutex<bool>,
++    cond: Condvar,
++    ending: std::sync::atomic::AtomicBool,
++}
++
++impl FrameSignal {
++    fn wake(&self) {
++        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = true;
++        self.cond.notify_one();
++    }
++}
++
++pub(crate) struct GtkSurfaceScreen {
++    drawable: Mutex<GtkDrawable>,
++    refresh_mhz: u32,
++    shown: Arc<Shown>,
++    sink: Arc<dyn FrameSink>,
++    target: GtkTarget,
++    frame: Arc<FrameSignal>,
++}
++
++impl GtkSurfaceScreen {
++    pub(crate) fn new<P: ApiPlatform>(
++        platform: &Arc<P>,
++        region: &Arc<Region>,
++        shown: &Arc<Shown>,
++        presented: &Arc<Presented<P>>,
++        xdisplay: *mut c_void,
++        xid: u64,
++        width: u16,
++        height: u16,
++    ) -> Result<Arc<Self>, String> {
++        let sink = super::scanout_sink(platform, region, shown, presented)
++            .ok_or("the platform has no scanout sink (not over rt)")?;
++        let screen = Arc::new(Self {
++            drawable: Mutex::new(GtkDrawable { width, height }),
++            // Thousandths of a hertz: 60_000 is 60 Hz, not 60 kHz.
++            refresh_mhz: super::FALLBACK_MODE.refresh_mhz,
++            shown: Arc::clone(shown),
++            sink,
++            target: GtkTarget { xdisplay: XDisplayPtr(xdisplay), xid },
++            frame: Arc::new(FrameSignal {
++                pending: std::sync::Mutex::new(false),
++                cond: Condvar::new(),
++                ending: std::sync::atomic::AtomicBool::new(false),
++            }),
++        });
++        screen.start_render_thread();
++        Ok(screen)
++    }
++
++    fn start_render_thread(self: &Arc<Self>) {
++        let screen = Arc::clone(self);
++        // 8 MiB, as SDL's render thread: making the Vulkan device needs the stack.
++        let spawned = std::thread::Builder::new()
++            .name("reims-vgpu.gtk-present".to_owned())
++            .stack_size(8 << 20)
++            .spawn(move || {
++                let frame = Arc::clone(&screen.frame);
++                let mut presenting = Presenting::default();
++                // MAILBOX coalesces presents, so draw once per display period; wakes
++                // during it fold into that draw. `gap` includes idle waits; `late`
++                // counts work overruns instead.
++                let period = std::time::Duration::from_nanos(screen.mode().period_ns());
++                let mut last = std::time::Instant::now() - period;
++                let mut max_gap = std::time::Duration::ZERO;
++                let mut max_draw = std::time::Duration::ZERO;
++                let mut max_retries: u32 = 0;
++                let mut late: u64 = 0;
++                let mut draws: u64 = 0;
++                loop {
++                    let mut pending = frame.pending.lock().unwrap_or_else(|e| e.into_inner());
++                    while !*pending && !frame.ending.load(Ordering::Acquire) {
++                        pending = frame.cond.wait(pending).unwrap_or_else(|e| e.into_inner());
++                    }
++                    if frame.ending.load(Ordering::Acquire) {
++                        return;
++                    }
++                    *pending = false;
++                    drop(pending);
++                    let since = last.elapsed();
++                    if since < period {
++                        std::thread::sleep(period - since);
++                        if frame.ending.load(Ordering::Acquire) {
++                            return;
++                        }
++                        *frame.pending.lock().unwrap_or_else(|e| e.into_inner()) = false;
++                    }
++                    let gap = last.elapsed();
++                    last = std::time::Instant::now();
++                    // Retry means no swapchain image in time; SDL redraws after RETRY.
++                    let started = std::time::Instant::now();
++                    let first = std::time::Instant::now();
++                    let mut retry = screen.draw_frame(&mut presenting);
++                    let first_ms = first.elapsed();
++                    let mut retries: u32 = 0;
++                    let retried = std::time::Instant::now();
++                    while retry && !frame.ending.load(Ordering::Acquire) {
++                        retries += 1;
++                        std::thread::sleep(RETRY);
++                        retry = screen.draw_frame(&mut presenting);
++                    }
++                    let retry_ms = retried.elapsed();
++                    let drew = started.elapsed();
++                    if drew > std::time::Duration::from_millis(50) {
++                        let wall = std::time::SystemTime::now()
++                            .duration_since(std::time::UNIX_EPOCH)
++                            .map(|d| d.as_secs_f64())
++                            .unwrap_or(0.0);
++                        eprintln!(
++                            "REIMS-TICK slow-draw total={:.1}ms first={:.1}ms retries={retries} retry={:.1}ms draws={draws} wall={wall:.3} ended={}",
++                            drew.as_secs_f64() * 1000.0,
++                            first_ms.as_secs_f64() * 1000.0,
++                            retry_ms.as_secs_f64() * 1000.0,
++                            presenting.is_ended(),
++                        );
++                    }
++                    max_gap = max_gap.max(gap);
++                    max_draw = max_draw.max(drew);
++                    max_retries = max_retries.max(retries);
++                    if drew > period + period / 2 {
++                        late += 1;
++                    }
++                    draws += 1;
++                    if draws % 120 == 0 {
++                        eprintln!(
++                            "REIMS-TICK cadence draws={draws} gap={:.2}ms max_gap={:.2}ms max_draw={:.2}ms max_retries={max_retries} late={late}",
++                            gap.as_secs_f64() * 1000.0,
++                            max_gap.as_secs_f64() * 1000.0,
++                            max_draw.as_secs_f64() * 1000.0,
++                        );
++                        max_gap = std::time::Duration::ZERO;
++                        max_draw = std::time::Duration::ZERO;
++                        max_retries = 0;
++                        late = 0;
++                    }
++                }
++            });
++        if spawned.is_err() {
++            log::warn!(target: "reims_vgpu_gtk", "no GTK present thread");
++        }
++    }
++
++    fn draw_frame(&self, presenting: &mut Presenting) -> bool {
++        let drawable = {
++            let d = self.drawable.lock();
++            (u64::from(d.width), u64::from(d.height))
++        };
++        if drawable.0 == 0 || drawable.1 == 0 {
++            return false;
++        }
++        if presenting.needs_presenter() {
++            let sink = Arc::clone(&self.sink);
++            let target = &self.target;
++            presenting.make(|| sink.presenter(target));
++        }
++        // macOS composites its cursor into the frame; no presenter overlay.
++        presenting.draw(
++            drawable,
++            1.0,
++            PixelRect { x: 0, y: 0, width: drawable.0, height: drawable.1 },
++            None,
++            None,
++        )
++    }
++
++    pub(crate) fn frame_waker(&self) -> impl Fn() + Send + Sync + 'static {
++        let frame = Arc::clone(&self.frame);
++        move || frame.wake()
++    }
++
++    pub(crate) fn resize(&self, width: u16, height: u16) {
++        let mut drawable = self.drawable.lock();
++        if drawable.width == width && drawable.height == height {
++            return;
++        }
++        drawable.width = width;
++        drawable.height = height;
++        drop(drawable);
++        self.frame.wake();
++    }
++}
++
++impl Drop for GtkSurfaceScreen {
++    fn drop(&mut self) {
++        self.frame.ending.store(true, Ordering::Release);
++        self.frame.cond.notify_one();
++    }
++}
++
++impl Screen for GtkSurfaceScreen {
++    fn mode(&self) -> Mode {
++        self.drawable.lock().mode(self.refresh_mhz)
++    }
++
++    fn scanout(&self, scanout: Option<Scanout>) {
++        *self.shown.scanout.lock() = scanout;
++        self.frame.wake();
++    }
++
++    fn present(&self) {
++        self.frame.wake();
++    }
++
++    fn cursor_image(&self, _image: Option<CursorImage>) {
++        self.frame.wake();
++    }
++
++    fn cursor_moved(&self, _x: i32, _y: i32, _visible: bool) {
++        self.frame.wake();
++    }
++
++    fn power(&self, on: bool) {
++        self.shown.asleep.store(!on, Ordering::Release);
++        self.frame.wake();
++    }
++}
+diff --git a/crates/reims-vgpu/src/graphics/read.rs b/crates/reims-vgpu/src/graphics/read.rs
+index a8f5c2cfa..4df55b378 100644
+--- a/crates/reims-vgpu/src/graphics/read.rs
++++ b/crates/reims-vgpu/src/graphics/read.rs
+@@ -65,17 +65,17 @@ type ReadTexture<P> = ((u32, u32, u64), <P as Platform>::Texture);
+ /// Reads of what a graphics device's display shows (the module doc).
+ pub(crate) struct DisplayRead<P: ApiPlatform> {
+     /// The platform: its default device, which the decoder's textures are on, makes the reads'.
+-    platform: Arc<P>,
++    pub(crate) platform: Arc<P>,
+     /// The device's region, whose scanout the draw imports.
+-    region: Arc<Region>,
++    pub(crate) region: Arc<Region>,
+     /// The scanout the guest set, as the screen keeps it.
+-    shown: Arc<Shown>,
++    pub(crate) shown: Arc<Shown>,
+     /// The surface the display pipe presents, and the display's colour.
+-    presented: Arc<Presented<P>>,
+-    /// The screen, whose mode a read has.
+-    screen: Arc<dyn Screen>,
++    pub(crate) presented: Arc<Presented<P>>,
++    /// The screen, whose mode a read has. Swapped by the GTK backend at runtime.
++    pub(crate) screen: Mutex<Arc<dyn Screen>>,
+     /// How many displays the device has, whose rooms the mode is sized to.
+-    displays: u32,
++    pub(crate) displays: u32,
+     /// The reads' draw, made at the first; `None` inside where the platform refused it.
+     draw: OnceLock<Option<ScanoutDraw<P>>>,
+     /// The last read's texture and its size: held through a read, so reads run one at a time.
+@@ -99,7 +99,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
+             region: Arc::clone(region),
+             shown: Arc::clone(shown),
+             presented: Arc::clone(presented),
+-            screen,
++            screen: Mutex::new(screen),
+             displays,
+             draw: OnceLock::new(),
+             texture: Mutex::new(None),
+@@ -126,7 +126,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
+     /// where `dst` holds fewer bytes; [`Error::Metal`] where the platform refuses the texture or
+     /// the draw; [`Error::Gpu`] where the draw ended with an error. Waits for the draw on the GPU.
+     pub(crate) fn read(&self, dst: &mut [u8]) -> ((u32, u32), Result<(), Error>) {
+-        let mode = offered_in_room(self.screen.mode(), self.displays);
++        let mode = offered_in_room(self.screen.lock().mode(), self.displays);
+         let size = (mode.width, mode.height);
+         (size, self.read_at(size, dst))
+     }
+diff --git a/xtask/src/dist/linux.rs b/xtask/src/dist/linux.rs
+index 239ca69c4..93ffa0291 100644
+--- a/xtask/src/dist/linux.rs
++++ b/xtask/src/dist/linux.rs
+@@ -50,6 +50,7 @@ fn soname() -> String {
+ pub fn cargo_args(o: &Options) -> Vec<String> {
+     let mut args = vec!["rustc".to_owned()];
+     args.extend(c_api_args(o));
++    args.extend(strs(&["--features", "vulkan"]));
+     args.extend(strs(&["--", "-C"]));
+     args.push(format!("link-arg=-Wl,-soname,{}", soname()));
+     args
+@@ -60,6 +61,7 @@ pub fn cargo_args(o: &Options) -> Vec<String> {
+ pub fn static_libs_args(o: &Options) -> Vec<String> {
+     let mut args = vec!["rustc".to_owned()];
+     args.extend(c_api_args(o));
++    args.extend(strs(&["--features", "vulkan"]));
+     args.extend(strs(&[
+         "--crate-type",
+         "staticlib",
+@@ -209,7 +211,7 @@ mod tests {
+     fn cargo_args_build_the_c_api_crate_with_its_soname() {
+         assert_eq!(
+             cargo_args(&options(&[], Path::new("/t"))).join(" "),
+-            "rustc --profile release -p reims-vgpu-c --lib \
++            "rustc --profile release -p reims-vgpu-c --lib --features vulkan \
+              -- -C link-arg=-Wl,-soname,libreims_vgpu.so"
+         );
+     }
+@@ -218,7 +220,7 @@ mod tests {
+     fn static_libs_args_build_the_archive_alone_and_print_its_libraries() {
+         assert_eq!(
+             static_libs_args(&options(&["--profile", "dev"], Path::new("/t"))).join(" "),
+-            "rustc --profile dev -p reims-vgpu-c --lib \
++            "rustc --profile dev -p reims-vgpu-c --lib --features vulkan \
+              --crate-type staticlib --message-format json -- --print native-static-libs"
+         );
+     }
