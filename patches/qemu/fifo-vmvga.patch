@@ -1,0 +1,6 @@
+# VMM_PAGE: qemu
+# VMM_FLAG: fifo-vmvga
+# VMM_NAME: Fifo-vmvga direct scanout presentation
+# VMM_DESC: Placeholder for future vmvga + DXVK direct presenter path (Windows guests).
+# VMM_TICK: no
+# VMM_DEPS: -

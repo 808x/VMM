@@ -1,7 +1,7 @@
 # VMM_PAGE: reims
-# VMM_FLAG: gtk-reims
+# VMM_FLAG: fifo-virtio
 # VMM_NAME: Reims GTK Vulkan surface presentation
-# VMM_DESC: Present reims frames into QEMU's GTK window through the shared Vulkan pipeline.
+# VMM_DESC: Present scanouts into QEMU's GTK window through the shared Vulkan pipeline.
 # VMM_TICK: no
 # VMM_DEPS: -
 # VMM_INSTALL: modules/gtk_present.rs:virtManager/details
@@ -35,10 +35,10 @@ index 106e75ec2..01bf052d7 100644
   "ash",
   "libc",
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index f73543721..c71c055a2 100644
+index f73543721..4c7c9e455 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -942,6 +942,21 @@ RvgStatus rvg_graphics_device_read_display_at(RvgGraphicsDevice *device,
+@@ -942,6 +942,32 @@ RvgStatus rvg_graphics_device_read_display_at(RvgGraphicsDevice *device,
  RvgDisplayCoord rvg_graphics_device_cursor_position_at(const RvgGraphicsDevice *device,
                                                         uint32_t display);
  
@@ -54,6 +54,17 @@ index f73543721..c71c055a2 100644
 +RvgStatus rvg_graphics_device_clear_gtk_surface(RvgGraphicsDevice *device,
 +    uint32_t display);
 +
++// Direct presentation of an external dma-buf scanout (virtio-vga-gl/Venus).
++// Takes ownership of `fd`; the pixel rows are `width` x `height` BGRA8,
++// `stride` bytes apart, starting `offset` bytes into the mapping.
++uint32_t rvg_gtk_dmabuf_install(int fd, void *xdisplay, uint64_t xid,
++    uint32_t width, uint32_t height, uint32_t stride, uint32_t offset);
++uint32_t rvg_gtk_dmabuf_update(int fd, uint32_t width, uint32_t height,
++    uint32_t stride, uint32_t offset);
++void rvg_gtk_dmabuf_present(void);
++void rvg_gtk_dmabuf_resize(uint32_t width, uint32_t height);
++void rvg_gtk_dmabuf_release(void);
++
 +/// Returns the number of displays (reads) in the device.
 +size_t rvg_graphics_device_reads_len(RvgGraphicsDevice *device);
 +
@@ -61,10 +72,10 @@ index f73543721..c71c055a2 100644
  }  // extern "C"
  #endif  // __cplusplus
 diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
-index 89ab1d0ba..5d53b620c 100644
+index 89ab1d0ba..9b91bd281 100644
 --- a/crates/reims-vgpu-c/src/graphics.rs
 +++ b/crates/reims-vgpu-c/src/graphics.rs
-@@ -1180,5 +1180,66 @@ pub unsafe extern "C" fn rvg_graphics_device_cursor_position_at(
+@@ -1180,5 +1180,120 @@ pub unsafe extern "C" fn rvg_graphics_device_cursor_position_at(
      })
  }
  
@@ -127,6 +138,60 @@ index 89ab1d0ba..5d53b620c 100644
 +        }
 +        (*inner).clear_gtk_surface(display)
 +    }
++}
++
++/// Install a GTK presenter over a QEMU dma-buf scanout. Takes ownership of
++/// `fd`; `xdisplay`/`xid` name the GTK drawing area's X11 window. Returns 0 on
++/// success. The guest's pixel arrangement is `width`×`height` BGRA8 rows
++/// `stride` bytes apart.
++#[cfg(feature = "vulkan")]
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_gtk_dmabuf_install(
++    fd: i32,
++    xdisplay: *mut c_void,
++    xid: u64,
++    width: u32,
++    height: u32,
++    stride: u32,
++    offset: u32,
++) -> u32 {
++    reims_vgpu::gtk_dmabuf_install(fd, xdisplay, xid, width, height, stride, offset)
++}
++
++/// Swap the pages of the external scanout without remaking the presenter.
++/// Nonzero when no presenter is installed yet.
++#[cfg(feature = "vulkan")]
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_gtk_dmabuf_update(
++    fd: i32,
++    width: u32,
++    height: u32,
++    stride: u32,
++    offset: u32,
++) -> u32 {
++    reims_vgpu::gtk_dmabuf_update(fd, width, height, stride, offset)
++}
++
++/// A guest frame arrived: wake the presenter. No rate cap here; the swapchain's
++/// MAILBOX mode coalesces frames the compositor has not taken yet.
++#[cfg(feature = "vulkan")]
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_gtk_dmabuf_present() {
++    reims_vgpu::gtk_dmabuf_present();
++}
++
++/// The GTK widget resized.
++#[cfg(feature = "vulkan")]
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_gtk_dmabuf_resize(width: u32, height: u32) {
++    reims_vgpu::gtk_dmabuf_resize(width, height);
++}
++
++/// Drop the presenter and its mapping, restoring QEMU's normal path.
++#[cfg(feature = "vulkan")]
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_gtk_dmabuf_release() {
++    reims_vgpu::gtk_dmabuf_release();
 +}
 +
  #[cfg(test)]
@@ -217,19 +282,35 @@ index 1892a70e9..15bff3501 100644
  # on Linux the arms' VA-API and NVDEC (`graphics::vaapi`, `graphics::nvidia`).
  reims-vgpu-video.workspace = true
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 9ce42b2b6..b3e858b57 100644
+index 9ce42b2b6..05e690a78 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -187,6 +187,8 @@ mod gather;
+@@ -125,6 +125,13 @@ use reims_vgpu_vulkan::core::platform::{Handle, Platform};
+ use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
+ use reims_vgpu_vulkan::core::sync::Mutex;
+ use reims_vgpu_vulkan::rt_platform::fault::Role;
++#[cfg(feature = "vulkan")]
++pub use gtk_dmabuf::{
++    install as gtk_dmabuf_install, present as gtk_dmabuf_present,
++    release as gtk_dmabuf_release, resize as gtk_dmabuf_resize,
++    update as gtk_dmabuf_update,
++};
++
+ use reims_vgpu_window::{FrameSink, Window, WindowConfig, geometry};
+ use zerocopy::{FromBytes, IntoBytes};
+ 
+@@ -187,6 +194,10 @@ mod gather;
  #[cfg(target_os = "linux")]
  mod nvidia;
  mod present;
++#[cfg(feature = "vulkan")]
++mod gtk_dmabuf;
 +#[cfg(feature = "vulkan")]
 +mod gtk_present;
  mod read;
  mod rt_window;
  mod sink;
-@@ -529,6 +531,12 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
+@@ -529,6 +540,12 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
      /// The host's reads of what each display shows ([`GraphicsDevice::read_display_at`]),
      /// display `i`'s at index `i`.
      reads: Vec<DisplayRead<P>>,
@@ -242,7 +323,7 @@ index 9ce42b2b6..b3e858b57 100644
      /// The stage-3 decoder's state while it lives: once the device ended, what holds the GPU
      /// device until its threads, its objects and their GPU work let go ([`ENDING`]).
      ending: Weak<GraphicsControl<P>>,
-@@ -1068,6 +1076,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1068,6 +1085,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
              let mut by_display = Vec::with_capacity(count);
              let mut windows = Vec::new();
              let mut screens: Vec<Box<dyn Screen>> = Vec::with_capacity(count);
@@ -253,7 +334,7 @@ index 9ce42b2b6..b3e858b57 100644
              let mut reads = Vec::with_capacity(count);
              let mut first_shown = None;
              for (display, window_config) in window_configs.into_iter().enumerate() {
-@@ -1109,8 +1121,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1109,8 +1130,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                      displays,
                  ));
                  first_shown.get_or_insert(shown);
@@ -269,7 +350,7 @@ index 9ce42b2b6..b3e858b57 100644
                      cursor: Arc::clone(&cursors[display]),
                  }));
              }
-@@ -1133,6 +1151,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1133,6 +1160,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                  #[cfg(test)]
                  shown,
                  reads,
@@ -280,7 +361,7 @@ index 9ce42b2b6..b3e858b57 100644
                  pool: shared_pool,
                  platform: PhantomData,
              })
-@@ -1289,6 +1311,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1289,6 +1320,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
          u32::try_from(self.reads.len()).unwrap_or(u32::MAX)
      }
  
@@ -292,7 +373,7 @@ index 9ce42b2b6..b3e858b57 100644
      /// A 32-bit read of BAR 0 at `offset`.
      pub fn mmio_read(&self, offset: u64) -> u32 {
          entry::run(|_| self.device.mmio_read(offset))
-@@ -1350,6 +1377,88 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1350,6 +1386,88 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
              (self.cursors.get(display as usize)).map_or((0, 0), |cursor| cursor.position())
          })
      }
@@ -381,7 +462,7 @@ index 9ce42b2b6..b3e858b57 100644
  }
  
  impl<P: ApiPlatform> Drop for GraphicsDevice<P> {
-@@ -1768,6 +1877,9 @@ pub(crate) struct Presented<P: Platform> {
+@@ -1768,6 +1886,9 @@ pub(crate) struct Presented<P: Platform> {
      surface_id: AtomicU32,
      /// The window, once it has opened.
      window: OnceLock<Arc<Window>>,
@@ -391,7 +472,7 @@ index 9ce42b2b6..b3e858b57 100644
      /// A surface of a format the sink cannot draw was logged.
      refused: AtomicBool,
      /// The presents' answers, owed until the device's display shows them.
-@@ -1790,6 +1902,11 @@ impl<P: Platform> Default for Presented<P> {
+@@ -1790,6 +1911,11 @@ impl<P: Platform> Default for Presented<P> {
  }
  
  impl<P: Platform> Presented<P> {
@@ -403,7 +484,7 @@ index 9ce42b2b6..b3e858b57 100644
      /// Nothing shown yet: the scanout, with every colour stage off; the presents' timing lines
      /// read `now`, the platform's monotonic clock.
      fn new(now: compile::Now) -> Self {
-@@ -1799,6 +1916,7 @@ impl<P: Platform> Presented<P> {
+@@ -1799,6 +1925,7 @@ impl<P: Platform> Presented<P> {
              holds: Mutex::default(),
              surface_id: AtomicU32::new(0),
              window: OnceLock::new(),
@@ -411,7 +492,7 @@ index 9ce42b2b6..b3e858b57 100644
              refused: AtomicBool::new(false),
              formats: Mutex::new(None),
              answers: PresentAnswers::new(now),
-@@ -1921,6 +2039,9 @@ impl<P: Platform> Presented<P> {
+@@ -1921,6 +2048,9 @@ impl<P: Platform> Presented<P> {
              }
              None => self.answers.answered_at_show(answer, taken),
          }
@@ -421,7 +502,7 @@ index 9ce42b2b6..b3e858b57 100644
          hold
      }
  
-@@ -5153,41 +5274,41 @@ impl Screen for HeadlessScreen {
+@@ -5153,41 +5283,41 @@ impl Screen for HeadlessScreen {
  /// The device's [`Screen`]: each call goes to the screen it holds, which the host's reads of
  /// the display share, and the cursor's to the host as well ([`HostCursor`]).
  struct SharedScreen {
@@ -471,12 +552,239 @@ index 9ce42b2b6..b3e858b57 100644
      }
  }
  
+diff --git a/crates/reims-vgpu/src/graphics/gtk_dmabuf.rs b/crates/reims-vgpu/src/graphics/gtk_dmabuf.rs
+new file mode 100644
+index 000000000..fe8496dad
+--- /dev/null
++++ b/crates/reims-vgpu/src/graphics/gtk_dmabuf.rs
+@@ -0,0 +1,221 @@
++//! Direct presentation of an external QEMU dma-buf scanout.
++//!
++//! Only the glue is here. The host-pointer import of the scanout pages, the
++//! blit into the swapchain and the present lifecycle are all the shared
++//! presenter stack's: `scanout_sink` → `rt_window` → `ScanoutDraw` →
++//! `RtPresenter`. This module supplies a `Region` over the dma-buf's mapping
++//! and a `Scanout` describing the guest's pixels, then drives the existing
++//! GTK viewer on guest frame arrival. An unbounded, frame-driven path: no
++//! timer and no self-imposed cap, MAILBOX coalescing at the swapchain.
++
++use std::ffi::{c_int, c_void};
++use std::os::fd::{AsRawFd, OwnedFd, FromRawFd};
++use std::sync::{Arc, Mutex, OnceLock};
++
++use reims_vgpu_graphics::region::Region;
++use reims_vgpu_vulkan::RtPlatform;
++
++use super::Screen;
++use super::gtk_present::GtkSurfaceScreen;
++use crate::platform::ApiPlatform;
++use super::{Presented, Scanout, Shown};
++use crate::entry;
++
++unsafe extern "C" {
++    fn mmap(
++        addr: *mut c_void,
++        len: usize,
++        prot: c_int,
++        flags: c_int,
++        fd: c_int,
++        offset: i64,
++    ) -> *mut c_void;
++    fn munmap(addr: *mut c_void, len: usize) -> c_int;
++}
++
++const PROT_READ: c_int = 1;
++const PROT_WRITE: c_int = 2;
++const MAP_SHARED: c_int = 1;
++
++/// The fd's own pages, held as long as the imported buffer may read them.
++struct Mapping {
++    ptr: *mut u8,
++    len: usize,
++}
++
++// SAFETY: the mapping is process-wide shared memory; no thread owns or mutates it here.
++unsafe impl Send for Mapping {}
++unsafe impl Sync for Mapping {}
++
++impl Drop for Mapping {
++    fn drop(&mut self) {
++        unsafe { munmap(self.ptr.cast(), self.len) };
++    }
++}
++
++struct Installed {
++    screen: Arc<GtkSurfaceScreen>,
++    // These outlive the screen's presenter: the import's deallocator holds the
++    // region, which holds the mapping, until the GPU has finished with it.
++    _shown: Arc<Shown>,
++    _region: Arc<Region>,
++    _mapping: Arc<Mapping>,
++}
++
++static SLOT: OnceLock<Mutex<Option<Installed>>> = OnceLock::new();
++
++fn slot() -> &'static Mutex<Option<Installed>> {
++    SLOT.get_or_init(|| Mutex::new(None))
++}
++
++/// Install a GTK presenter over the dma-buf `fd`. `width`, `height` and
++/// `stride` describe the guest's BGRA8 scanout. Takes ownership of `fd`.
++///
++/// Returns 0 on success; nonzero where an argument, the mapping, the region
++/// or the presenter was refused.
++pub fn install(
++    fd: c_int,
++    xdisplay: *mut c_void,
++    xid: u64,
++    width: u32,
++    height: u32,
++    stride: u32,
++    offset: u32,
++) -> u32 {
++    entry::run(|_| {
++        if fd < 0 || xdisplay.is_null() || xid == 0 || width == 0 || height == 0 || stride == 0 {
++            return 1;
++        }
++        let Ok(width16) = u16::try_from(width) else { return 1 };
++        let Ok(height16) = u16::try_from(height) else { return 1 };
++
++        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
++        let len = std::fs::metadata(format!("/proc/self/fd/{}", fd.as_raw_fd()))
++            .map(|m| m.len() as usize)
++            .unwrap_or(stride as usize * height as usize);
++        if len == 0 {
++            return 2;
++        }
++        // A host-pointer import needs a writable, coherent mapping even though
++        // the guest only writes to its own side of the dma-buf.
++        let ptr = unsafe {
++            mmap(
++                std::ptr::null_mut(),
++                len,
++                PROT_READ | PROT_WRITE,
++                MAP_SHARED,
++                fd.as_raw_fd(),
++                0,
++            )
++        };
++        if ptr as isize == -1 {
++            return 3;
++        }
++        let mapping = Arc::new(Mapping { ptr: ptr.cast::<u8>(), len });
++        // SAFETY: `ptr` is page-aligned and `len` bytes are mapped readable by
++        // this process; `mapping` frees them after the region's last use.
++        let region = match unsafe {
++            Region::over(mapping.ptr, len, Box::new(Arc::clone(&mapping)))
++        } {
++            Some(region) => Arc::new(region),
++            None => return 4,
++        };
++
++        let platform = Arc::new(RtPlatform::new());
++        let shown = Arc::new(Shown::default());
++        // No guest present protocol to time here: a zero clock is enough for
++        // the host's timing lines; the frames themselves drive the presenter.
++        let presented = Arc::new(Presented::<RtPlatform>::new(Box::new(
++            reims_vgpu_vulkan::core::platform::os::clock::MonoTime::default,
++        )));
++        *shown.scanout.lock() = Some(Scanout { width, height, stride, offset: u64::from(offset) });
++
++        let screen = match GtkSurfaceScreen::new(
++            &platform, &region, &shown, &presented, xdisplay, xid, width16, height16,
++        ) {
++            Ok(screen) => screen,
++            Err(e) => {
++                log::error!(target: "reims_vgpu_gtk", "no GTK dma-buf surface: {e}");
++                return 5;
++            }
++        };
++        *slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(Installed {
++            screen,
++            _shown: shown,
++            _region: region,
++            _mapping: mapping,
++        });
++        0
++    })
++}
++
++/// The guest scanned out a new dma-buf. Swap only the imported pages: the
++/// presenter, Vulkan device and swapchain stay alive. Returns nonzero when no
++/// presenter is installed yet, so the caller can fall back to `install`.
++pub fn update(fd: c_int, width: u32, height: u32, stride: u32, offset: u32) -> u32 {
++    entry::run(|_| {
++        if fd < 0 || width == 0 || height == 0 || stride == 0 {
++            return 1;
++        }
++        let Ok(width16) = u16::try_from(width) else { return 1 };
++        let Ok(height16) = u16::try_from(height) else { return 1 };
++        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
++        let len = std::fs::metadata(format!("/proc/self/fd/{}", fd.as_raw_fd()))
++            .map(|m| m.len() as usize)
++            .unwrap_or(stride as usize * height as usize);
++        if len == 0 {
++            return 2;
++        }
++        let ptr = unsafe {
++            mmap(std::ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_SHARED, fd.as_raw_fd(), 0)
++        };
++        if ptr as isize == -1 {
++            return 3;
++        }
++        let mapping = Arc::new(Mapping { ptr: ptr.cast::<u8>(), len });
++        // SAFETY: as in `install`.
++        let Some(region) = (unsafe { Region::over(mapping.ptr, len, Box::new(Arc::clone(&mapping))) }) else {
++            return 4;
++        };
++        let region = Arc::new(region);
++        let scanout = Scanout { width, height, stride, offset: u64::from(offset) };
++        let mut slot = slot().lock().unwrap_or_else(|e| e.into_inner());
++        let Some(installed) = slot.as_mut() else { return 6 };
++        installed.screen.update(Arc::clone(&region), scanout);
++        // Do not touch the drawable size here: it follows the GTK widget's
++        // resize signal, not the guest scanout's dimensions.
++        installed._region = region;
++        installed._mapping = mapping;
++        0
++    })
++}
++
++/// A guest frame arrived: wake the presenter once. MAILBOX coalesces frames
++/// that land before the compositor takes the image; there is no rate cap here.
++pub fn present() {
++    entry::run(|_| {
++        if let Some(installed) = slot().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
++            installed.screen.present();
++        }
++    });
++}
++
++/// The GTK widget resized; the swapchain follows on the next draw.
++pub fn resize(width: u32, height: u32) {
++    let (Ok(width), Ok(height)) = (u16::try_from(width), u16::try_from(height)) else {
++        return;
++    };
++    entry::run(|_| {
++        if let Some(installed) = slot().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
++            installed.screen.resize(width, height);
++        }
++    });
++}
++
++/// Drop the presenter and the mapping, restoring QEMU's normal path.
++pub fn release() {
++    entry::run(|_| {
++        let taken = slot().lock().unwrap_or_else(|e| e.into_inner()).take();
++        drop(taken);
++    });
++}
 diff --git a/crates/reims-vgpu/src/graphics/gtk_present.rs b/crates/reims-vgpu/src/graphics/gtk_present.rs
 new file mode 100644
-index 000000000..491bf38a7
+index 000000000..3ee7f9703
 --- /dev/null
 +++ b/crates/reims-vgpu/src/graphics/gtk_present.rs
-@@ -0,0 +1,284 @@
+@@ -0,0 +1,279 @@
 +//! GTK Xlib surface presentation.
 +//!
 +//! The Vulkan work (swapchain, scanout draw, present fences, device loss) stays in
@@ -489,9 +797,11 @@ index 000000000..491bf38a7
 +use std::sync::{Arc, Condvar};
 +
 +use ash::vk;
++use reims_vgpu_vulkan::RtPlatform;
 +use reims_vgpu_vulkan::core::sync::Mutex;
 +use reims_vgpu_window::{FrameSink, PixelRect, Presenting, VulkanTarget, RETRY};
 +
++use super::rt_window::RtScanoutSink;
 +use super::{CursorImage, Mode, Presented, Region, Scanout, Screen, Shown};
 +use crate::platform::ApiPlatform;
 +
@@ -561,6 +871,10 @@ index 000000000..491bf38a7
 +    refresh_mhz: u32,
 +    shown: Arc<Shown>,
 +    sink: Arc<dyn FrameSink>,
++    /// The same sink as a concrete rt sink, where it is one: an external
++    /// scanout swaps its backing dma-buf every frame without remaking the
++    /// presenter or the Vulkan device.
++    rt_sink: Option<Arc<RtScanoutSink>>,
 +    target: GtkTarget,
 +    frame: Arc<FrameSignal>,
 +}
@@ -584,6 +898,7 @@ index 000000000..491bf38a7
 +            refresh_mhz: super::FALLBACK_MODE.refresh_mhz,
 +            shown: Arc::clone(shown),
 +            sink,
++            rt_sink: None,
 +            target: GtkTarget { xdisplay: XDisplayPtr(xdisplay), xid },
 +            frame: Arc::new(FrameSignal {
 +                pending: std::sync::Mutex::new(false),
@@ -595,6 +910,45 @@ index 000000000..491bf38a7
 +        Ok(screen)
 +    }
 +
++    /// An external dma-buf scanout on rt: the sink is kept as a concrete rt
++    /// sink so its region can be swapped without remaking the presenter.
++    pub(crate) fn new_rt(
++        platform: &Arc<RtPlatform>,
++        region: &Arc<Region>,
++        shown: &Arc<Shown>,
++        presented: &Arc<Presented<RtPlatform>>,
++        xdisplay: *mut c_void,
++        xid: u64,
++        width: u16,
++        height: u16,
++    ) -> Result<Arc<Self>, String> {
++        let sink = super::rt_window::sink_rt(Arc::clone(platform), region, shown, presented)
++            .ok_or("the rt platform has no scanout sink")?;
++        let screen = Arc::new(Self {
++            drawable: Mutex::new(GtkDrawable { width, height }),
++            refresh_mhz: super::FALLBACK_MODE.refresh_mhz,
++            shown: Arc::clone(shown),
++            sink: Arc::clone(&sink) as Arc<dyn FrameSink>,
++            rt_sink: Some(sink),
++            target: GtkTarget { xdisplay: XDisplayPtr(xdisplay), xid },
++            frame: Arc::new(FrameSignal {
++                pending: std::sync::Mutex::new(false),
++                cond: Condvar::new(),
++                ending: std::sync::atomic::AtomicBool::new(false),
++            }),
++        });
++        screen.start_render_thread();
++        Ok(screen)
++    }
++
++    /// The guest handed a new dma-buf: swap the pages under the same presenter.
++    pub(crate) fn update(&self, region: Arc<Region>, scanout: Scanout) {
++        if let Some(sink) = self.rt_sink.as_ref() {
++            sink.set_scanout(region, scanout);
++        }
++        self.frame.wake();
++    }
++
 +    fn start_render_thread(self: &Arc<Self>) {
 +        let screen = Arc::clone(self);
 +        // 8 MiB, as SDL's render thread: making the Vulkan device needs the stack.
@@ -604,16 +958,9 @@ index 000000000..491bf38a7
 +            .spawn(move || {
 +                let frame = Arc::clone(&screen.frame);
 +                let mut presenting = Presenting::default();
-+                // MAILBOX coalesces presents, so draw once per display period; wakes
-+                // during it fold into that draw. `gap` includes idle waits; `late`
-+                // counts work overruns instead.
-+                let period = std::time::Duration::from_nanos(screen.mode().period_ns());
-+                let mut last = std::time::Instant::now() - period;
-+                let mut max_gap = std::time::Duration::ZERO;
-+                let mut max_draw = std::time::Duration::ZERO;
-+                let mut max_retries: u32 = 0;
-+                let mut late: u64 = 0;
-+                let mut draws: u64 = 0;
++                // Frame-driven: each guest frame wakes one draw. No timer and no
++                // self-imposed cap; MAILBOX coalesces a frame that arrives while
++                // the compositor still holds the previous one.
 +                loop {
 +                    let mut pending = frame.pending.lock().unwrap_or_else(|e| e.into_inner());
 +                    while !*pending && !frame.ending.load(Ordering::Acquire) {
@@ -624,61 +971,17 @@ index 000000000..491bf38a7
 +                    }
 +                    *pending = false;
 +                    drop(pending);
-+                    let since = last.elapsed();
-+                    if since < period {
-+                        std::thread::sleep(period - since);
-+                        if frame.ending.load(Ordering::Acquire) {
-+                            return;
-+                        }
-+                        *frame.pending.lock().unwrap_or_else(|e| e.into_inner()) = false;
++                    if std::path::Path::new("/tmp/opencode/fps-probe").exists() {
++                        static DRAWS: std::sync::atomic::AtomicU64 =
++                            std::sync::atomic::AtomicU64::new(0);
++                        let n = DRAWS.fetch_add(1, Ordering::Relaxed) + 1;
++                        eprintln!("FPS-DRAW n={n}");
 +                    }
-+                    let gap = last.elapsed();
-+                    last = std::time::Instant::now();
 +                    // Retry means no swapchain image in time; SDL redraws after RETRY.
-+                    let started = std::time::Instant::now();
-+                    let first = std::time::Instant::now();
 +                    let mut retry = screen.draw_frame(&mut presenting);
-+                    let first_ms = first.elapsed();
-+                    let mut retries: u32 = 0;
-+                    let retried = std::time::Instant::now();
 +                    while retry && !frame.ending.load(Ordering::Acquire) {
-+                        retries += 1;
 +                        std::thread::sleep(RETRY);
 +                        retry = screen.draw_frame(&mut presenting);
-+                    }
-+                    let retry_ms = retried.elapsed();
-+                    let drew = started.elapsed();
-+                    if drew > std::time::Duration::from_millis(50) {
-+                        let wall = std::time::SystemTime::now()
-+                            .duration_since(std::time::UNIX_EPOCH)
-+                            .map(|d| d.as_secs_f64())
-+                            .unwrap_or(0.0);
-+                        eprintln!(
-+                            "REIMS-TICK slow-draw total={:.1}ms first={:.1}ms retries={retries} retry={:.1}ms draws={draws} wall={wall:.3} ended={}",
-+                            drew.as_secs_f64() * 1000.0,
-+                            first_ms.as_secs_f64() * 1000.0,
-+                            retry_ms.as_secs_f64() * 1000.0,
-+                            presenting.is_ended(),
-+                        );
-+                    }
-+                    max_gap = max_gap.max(gap);
-+                    max_draw = max_draw.max(drew);
-+                    max_retries = max_retries.max(retries);
-+                    if drew > period + period / 2 {
-+                        late += 1;
-+                    }
-+                    draws += 1;
-+                    if draws % 120 == 0 {
-+                        eprintln!(
-+                            "REIMS-TICK cadence draws={draws} gap={:.2}ms max_gap={:.2}ms max_draw={:.2}ms max_retries={max_retries} late={late}",
-+                            gap.as_secs_f64() * 1000.0,
-+                            max_gap.as_secs_f64() * 1000.0,
-+                            max_draw.as_secs_f64() * 1000.0,
-+                        );
-+                        max_gap = std::time::Duration::ZERO;
-+                        max_draw = std::time::Duration::ZERO;
-+                        max_retries = 0;
-+                        late = 0;
 +                    }
 +                }
 +            });
@@ -808,6 +1111,132 @@ index a8f5c2cfa..4df55b378 100644
          let size = (mode.width, mode.height);
          (size, self.read_at(size, dst))
      }
+diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
+index 0a52ae35d..2b86b410d 100644
+--- a/crates/reims-vgpu/src/graphics/rt_window.rs
++++ b/crates/reims-vgpu/src/graphics/rt_window.rs
+@@ -36,7 +36,7 @@ use reims_vgpu_window::{
+ };
+ 
+ use super::sink::ScanoutDraw;
+-use super::{Presented, Shown};
++use super::{Presented, Scanout, Shown};
+ use crate::entry;
+ use crate::entry::no_catch;
+ 
+@@ -48,6 +48,17 @@ pub(super) fn sink(
+     shown: &Arc<Shown>,
+     presented: &Arc<Presented<RtPlatform>>,
+ ) -> Option<Arc<dyn FrameSink>> {
++    Some(sink_rt(platform, region, shown, presented)?)
++}
++
++/// The same sink, as its concrete type, so its region can be swapped later
++/// without remaking the presenter or its device.
++pub(crate) fn sink_rt(
++    platform: Arc<RtPlatform>,
++    region: &Arc<Region>,
++    shown: &Arc<Shown>,
++    presented: &Arc<Presented<RtPlatform>>,
++) -> Option<Arc<RtScanoutSink>> {
+     let draw = ScanoutDraw::new(platform, region, shown, presented)?;
+     Some(Arc::new(RtScanoutSink {
+         draw: Arc::new(draw),
+@@ -65,6 +76,12 @@ pub(super) struct RtScanoutSink {
+ }
+ 
+ impl RtScanoutSink {
++    /// Swap the external scanout's pages, keeping this presenter, device and
++    /// swapchain: the guest hands a new dma-buf for each frame.
++    pub(crate) fn set_scanout(&self, region: Arc<Region>, scanout: Scanout) {
++        self.draw.set_region(region, scanout);
++    }
++
+     /// Logs where the window is composited, against rt's device, once (the module doc).
+     fn log_route(&self, target: &dyn VulkanTarget) {
+         if self.routed.swap(true, Ordering::AcqRel) {
+diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
+index 9dd3e902c..ff9801d1c 100644
+--- a/crates/reims-vgpu/src/graphics/sink.rs
++++ b/crates/reims-vgpu/src/graphics/sink.rs
+@@ -208,8 +208,9 @@ pub(crate) struct ScanoutDraw<P: Platform> {
+     ///
+     /// [`new_command_queue_unshared`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::new_command_queue_unshared
+     pub(crate) queue: P::CommandQueue,
+-    /// The device's region.
+-    region: Arc<Region>,
++    /// The device's region; swapped in place when an external scanout's
++    /// dma-buf changes, so the presenter, device and swapchain stay alive.
++    region: Mutex<Arc<Region>>,
+     /// The host's page size, which an import's start and length are multiples of.
+     page: u64,
+     /// The pages under the scanout last drawn, as a no-copy buffer (the module doc).
+@@ -555,7 +556,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+             platform,
+             device,
+             queue,
+-            region: Arc::clone(region),
++            region: Mutex::new(Arc::clone(region)),
+             page,
+             import: Mutex::new(None),
+             shown: Arc::clone(shown),
+@@ -632,7 +633,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+     /// the last import covers other pages (the module doc); `None` where the platform refuses
+     /// them.
+     pub(crate) fn scanout_buffer(&self, scanout: &Scanout) -> Option<(P::Buffer, u64)> {
+-        let size = self.region.size();
++        let size = self.region.lock().size();
+         let first = scanout.offset.min(size);
+         let end = scanout
+             .offset
+@@ -658,19 +659,29 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         Some((buffer, first - start))
+     }
+ 
++    /// Use `region` as the scanout's memory from now on, showing `scanout` in it.
++    /// The old import is let go here; its deallocator keeps the old region's
++    /// mapping until the GPU has finished with it.
++    pub(crate) fn set_region(&self, region: Arc<Region>, scanout: Scanout) {
++        *self.region.lock() = region;
++        *self.import.lock() = None;
++        *self.shown.scanout.lock() = Some(scanout);
++    }
++
+     /// The `length` bytes of the region at `start` as a no-copy buffer; `None`, logged, where
+     /// the platform refuses them.
+     fn import_pages(&self, start: u64, length: u64) -> Option<P::Buffer> {
+         if length == 0 {
+             return None;
+         }
+-        let keep = Arc::clone(&self.region);
++        let region = Arc::clone(&self.region.lock());
++        let keep = Arc::clone(&region);
+         // SAFETY: the pages lie inside the region (`scanout_buffer` keeps them to it), which is
+         // mapped from its making until its last reference goes, and the deallocator holds one
+         // until the platform runs it, once the buffer has gone.
+         let bytes = unsafe {
+             HostRange::new(
+-                HostPtr::from_ptr(self.region.base().add(start as usize)),
++                HostPtr::from_ptr(region.base().add(start as usize)),
+                 length,
+             )
+         };
+diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
+index d17593527..5d9f0a6a2 100644
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -50,6 +50,11 @@ pub use graphics::{
+     GraphicsRouteDoorbellPageFn, GraphicsVideo, GraphicsVideoSession, GuestArch, LET_GO_BOUND,
+     PlanePages, VideoDecode, VideoPlane,
+ };
++#[cfg(feature = "vulkan")]
++pub use graphics::{
++    gtk_dmabuf_install, gtk_dmabuf_present, gtk_dmabuf_release, gtk_dmabuf_resize,
++    gtk_dmabuf_update,
++};
+ pub use memory::{HostFile, MemoryFile, MemoryMap};
+ pub use platform::ApiPlatform;
+ pub use pool::{BLOCK_LEN, PIECE_ALIGN, PoolAddFn, PoolConfig, PoolRemoveFn, RELEASE_DELAY};
 diff --git a/xtask/src/dist/linux.rs b/xtask/src/dist/linux.rs
 index 239ca69c4..93ffa0291 100644
 --- a/xtask/src/dist/linux.rs

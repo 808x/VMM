@@ -158,7 +158,7 @@ artifact_key() {
             rest="${spec#patchset:}"
             eng="${rest%%:*}"
             flags="${rest#*:}"
-            [ "$flags" = "$rest" ] && flags="gtk-reims"
+            [ "$flags" = "$rest" ] && flags="fifo-virtio"
             while IFS= read -r g; do
                 [ -n "$g" ] && rflags+=("$g")
             done < <(patch_resolve "$eng" "$flags")
@@ -1013,7 +1013,7 @@ do_reims_vendored() {
     lock="${VMM_REIMS_LOCK:-$(conf_get reims lock)}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
     [ -n "$lock" ] || die "reims lock missing (use --update)"
-    patches="${VMM_REIMS_PATCHES:-gtk-reims}"
+    patches="${VMM_REIMS_PATCHES:-fifo-virtio}"
     out="${VMM_REIMS_TARBALL:-$(artifact_out reims)}"
     url="${VMM_REIMS_URL:-$(conf_get reims url)}"
     [ -n "$url" ] || die "no reims URL (set VMM_REIMS_URL or edit upstreams.conf)"
@@ -1041,7 +1041,7 @@ artifact_build_reims() {
     out="${VMM_ARTIFACT_OUT:?VMM_ARTIFACT_OUT is not set}"
     url="${VMM_REIMS_URL:-$(conf_get reims url)}"
     [ -n "$url" ] || die "no reims URL (set VMM_REIMS_URL or edit upstreams.conf)"
-    patches="${VMM_REIMS_PATCHES:-gtk-reims}"
+    patches="${VMM_REIMS_PATCHES:-fifo-virtio}"
     if [ ! -d "$src/.git" ]; then
         [ "${VMM_OFFLINE:-0}" = 1 ] && die "reims source missing at $src (offline)"
         note "clone reims $lock"
