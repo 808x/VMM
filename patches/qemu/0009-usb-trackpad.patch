@@ -1,0 +1,911 @@
+# VMM_PAGE: qemu
+# VMM_FLAG: usbtrackpad
+# VMM_NAME: usb-trackpad paravirtualized multi-touch HID
+# VMM_DESC: Windows Precision Touchpad (model=ptp) USB device with 5-slot multi-touch, THQA feature reports, and focus-loss cleanup.
+# VMM_TICK: no
+# VMM_DEPS: -
+
+
+--- a/hw/input/hid.c
++++ b/hw/input/hid.c
+@@ -28,6 +28,7 @@
+ #include "ui/input.h"
+ #include "qemu/timer.h"
+ #include "hw/input/hid.h"
++#include "hw/input/hid-trackpad.h"
+ #include "migration/vmstate.h"
+ #include "trace.h"
+ 
+@@ -75,6 +76,9 @@
+ 
+ bool hid_has_events(HIDState *hs)
+ {
++    if (hs->kind == HID_TRACKPAD && hs->tp) {
++        return hs->tp->pending || hs->idle_pending;
++    }
+     return hs->n > 0 || hs->idle_pending;
+ }
+ 
+@@ -490,6 +494,9 @@
+     case HID_TABLET:
+         memset(hs->ptr.queue, 0, sizeof(hs->ptr.queue));
+         break;
++    case HID_TRACKPAD:
++        hid_trackpad_reset(hs);
++        break;
+     }
+     hs->head = 0;
+     hs->n = 0;
+@@ -501,6 +508,9 @@
+ 
+ void hid_free(HIDState *hs)
+ {
++    if (hs->kind == HID_TRACKPAD) {
++        hid_trackpad_free(hs);
++    }
+     qemu_input_handler_unregister(hs->s);
+     hid_del_idle_timer(hs);
+ }
+@@ -540,6 +550,10 @@
+     } else if (hs->kind == HID_TABLET) {
+         hs->s = qemu_input_handler_register((DeviceState *)hs,
+                                             &hid_tablet_handler);
++    } else if (hs->kind == HID_TRACKPAD) {
++        hid_trackpad_init(hs);
++        hs->s = qemu_input_handler_register((DeviceState *)hs,
++                                            hid_trackpad_get_handler());
+     }
+ }
+ 
+--- a/hw/input/hid-trackpad.c
++++ b/hw/input/hid-trackpad.c
+@@ -0,0 +1,454 @@
++#include "qemu/osdep.h"
++#include "qemu/timer.h"
++#include "qapi/error.h"
++#include "hw/input/hid-trackpad.h"
++
++/* Microsoft's published sample PTPHQA blob (any 256 bytes on Windows 10). */
++static const uint8_t hid_trackpad_cert_blob[HID_TP_CERT_SIZE] = {
++    0xfc, 0x28, 0xfe, 0x84, 0x40, 0xcb, 0x9a, 0x87, 0x0d, 0xbe, 0x57, 0x3c, 0xb6, 0x70, 0x09, 0x88, 0x07,
++    0x97, 0x2d, 0x2b, 0xe3, 0x38, 0x34, 0xb6, 0x6c, 0xed, 0xb0, 0xf7, 0xe5, 0x9c, 0xf6, 0xc2, 0x2e, 0x84,
++    0x1b, 0xe8, 0xb4, 0x51, 0x78, 0x43, 0x1f, 0x28, 0x4b, 0x7c, 0x2d, 0x53, 0xaf, 0xfc, 0x47, 0x70, 0x1b,
++    0x59, 0x6f, 0x74, 0x43, 0xc4, 0xf3, 0x47, 0x18, 0x53, 0x1a, 0xa2, 0xa1, 0x71, 0xc7, 0x95, 0x0e, 0x31,
++    0x55, 0x21, 0xd3, 0xb5, 0x1e, 0xe9, 0x0c, 0xba, 0xec, 0xb8, 0x89, 0x19, 0x3e, 0xb3, 0xaf, 0x75, 0x81,
++    0x9d, 0x53, 0xb9, 0x41, 0x57, 0xf4, 0x6d, 0x39, 0x25, 0x29, 0x7c, 0x87, 0xd9, 0xb4, 0x98, 0x45, 0x7d,
++    0xa7, 0x26, 0x9c, 0x65, 0x3b, 0x85, 0x68, 0x89, 0xd7, 0x3b, 0xbd, 0xff, 0x14, 0x67, 0xf2, 0x2b, 0xf0,
++    0x2a, 0x41, 0x54, 0xf0, 0xfd, 0x2c, 0x66, 0x7c, 0xf8, 0xc0, 0x8f, 0x33, 0x13, 0x03, 0xf1, 0xd3, 0xc1, 0x0b,
++    0x89, 0xd9, 0x1b, 0x62, 0xcd, 0x51, 0xb7, 0x80, 0xb8, 0xaf, 0x3a, 0x10, 0xc1, 0x8a, 0x5b, 0xe8, 0x8a,
++    0x56, 0xf0, 0x8c, 0xaa, 0xfa, 0x35, 0xe9, 0x42, 0xc4, 0xd8, 0x55, 0xc3, 0x38, 0xcc, 0x2b, 0x53, 0x5c,
++    0x69, 0x52, 0xd5, 0xc8, 0x73, 0x02, 0x38, 0x7c, 0x73, 0xb6, 0x41, 0xe7, 0xff, 0x05, 0xd8, 0x2b, 0x79,
++    0x9a, 0xe2, 0x34, 0x60, 0x8f, 0xa3, 0x32, 0x1f, 0x09, 0x78, 0x62, 0xbc, 0x80, 0xe3, 0x0f, 0xbd, 0x65,
++    0x20, 0x08, 0x13, 0xc1, 0xe2, 0xee, 0x53, 0x2d, 0x86, 0x7e, 0xa7, 0x5a, 0xc5, 0xd3, 0x7d, 0x98, 0xbe,
++    0x31, 0x48, 0x1f, 0xfb, 0xda, 0xaf, 0xa2, 0xa8, 0x6a, 0x89, 0xd6, 0xbf, 0xf2, 0xd3, 0x32, 0x2a, 0x9a,
++    0xe4, 0xcf, 0x17, 0xb7, 0xb8, 0xf4, 0xe1, 0x33, 0x08, 0x24, 0x8b, 0xc4, 0x43, 0xa5, 0xe5, 0x24, 0xc2,
++};
++
++#define HID_TP_CONTACT_BLOCK                                                  \
++    0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, /* tip */ \
++    0x09, 0x47, 0x81, 0x02,                                                   /* confidence */ \
++    0x75, 0x06, 0x81, 0x03,                                                   /* padding */ \
++    0x05, 0x0d, 0x09, 0x51, 0x25, 0x1f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, /* contact id */ \
++    0x05, 0x01, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x01,                    \
++    0x55, 0x0e, 0x65, 0x11, 0x35, 0x00,                                       \
++    0x46, 0x3c, 0x05, 0x09, 0x30, 0x81, 0x02,                                /* X: 130 mm */ \
++    0x46, 0x20, 0x03, 0x09, 0x31, 0x81, 0x02                                 /* Y: 80 mm */
++
++/* Three top-level collections: PTP touchpad, device configuration, mouse. */
++static const uint8_t hid_trackpad_report_desc[] = {
++    0x05, 0x0d, 0x09, 0x05, 0xa1, 0x01, 0x85, HID_TP_REPORT_TOUCHPAD,
++    0x05, 0x0d, 0x09, 0x23, 0xa1, 0x02,
++    HID_TP_CONTACT_BLOCK, HID_TP_CONTACT_BLOCK, HID_TP_CONTACT_BLOCK,
++    HID_TP_CONTACT_BLOCK, HID_TP_CONTACT_BLOCK,
++    0xc0,
++    0x05, 0x0d, 0x09, 0x56, 0x26, 0xff, 0xff, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, /* scan time */
++    0x09, 0x54, 0x25, 0x05, 0x75, 0x08, 0x81, 0x02,                          /* contact count */
++    0x05, 0x09, 0x09, 0x01, 0x25, 0x01, 0x75, 0x01, 0x81, 0x02,              /* button 1 */
++    0x75, 0x07, 0x81, 0x03,
++    0x05, 0x0d, 0x09, 0x55, 0x85, HID_TP_REPORT_CONTACT_MAX,
++    0x25, 0x05, 0x75, 0x08, 0x95, 0x01, 0xb1, 0x02,                          /* feature: max contacts */
++    0x09, 0x59, 0x85, HID_TP_REPORT_BUTTON_TYPE,
++    0x25, 0x02, 0xb1, 0x02,                                                  /* feature: button type */
++    0x09, 0x57, 0x85, HID_TP_REPORT_SELECTIVE,
++    0x25, 0x01, 0xb1, 0x02,                                                  /* feature: selective reporting */
++    0x09, 0x58, 0x85, HID_TP_REPORT_SELECTIVE,
++    0xb1, 0x02,                                                              /* feature: selective reporting data */
++    0x09, 0x5a, 0x85, HID_TP_REPORT_LATENCY,
++    0xb1, 0x02,                                                              /* feature: latency mode */
++    0x06, 0x00, 0xff, 0x85, HID_TP_REPORT_CERT, 0x09, 0xc5,
++    0x26, 0xff, 0x00, 0x96, 0x00, 0x01, 0xb1, 0x02,                          /* feature: cert blob */
++    0xc0,
++    /* device configuration */
++    0x05, 0x0d, 0x09, 0x0e, 0xa1, 0x01, 0x85, HID_TP_REPORT_CONFIG,
++    0x09, 0x52, 0x15, 0x00, 0x25, 0x03, 0x75, 0x08, 0x95, 0x01, 0xb1, 0x02,
++    0xc0,
++    /* fallback mouse */
++    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, HID_TP_REPORT_MOUSE,
++    0x09, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x81, 0x02,
++    0x75, 0x05, 0x95, 0x01, 0x81, 0x03,
++    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7f,
++    0x75, 0x08, 0x95, 0x02, 0x81, 0x06,
++    0xc0,
++};
++
++const uint8_t *hid_trackpad_report_descriptor(size_t *len)
++{
++    *len = sizeof(hid_trackpad_report_desc);
++    return hid_trackpad_report_desc;
++}
++
++static HIDTrackpadState *hid_trackpad_state(HIDState *hs)
++{
++    return hs->tp;
++}
++
++void hid_trackpad_init(HIDState *hs)
++{
++    HIDTrackpadState *tp = g_new0(HIDTrackpadState, 1);
++    int i;
++
++    for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
++        tp->slot[i].tracking_id = -1;
++    }
++    tp->input_mode = 0x03; /* model=ptp: start in Precision Touchpad mode */
++    hs->tp = tp;
++}
++
++void hid_trackpad_reset(HIDState *hs)
++{
++    HIDTrackpadState *tp = hid_trackpad_state(hs);
++    int i;
++
++    if (!tp) {
++        return;
++    }
++    for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
++        tp->slot[i].x = 0;
++        tp->slot[i].y = 0;
++        tp->slot[i].tracking_id = -1;
++        tp->slot[i].active = false;
++        tp->slot[i].just_lifted = false;
++    }
++    tp->input_mode = 0x03; /* experiment: keep PTP mode across USB reset */
++    tp->button_type = 0; /* clickpad */
++    tp->selective_reporting = 0;
++    tp->latency_mode = 0;
++    tp->last_scan = 0;
++    tp->button_left = false;
++    tp->pending = false;
++    tp->report_len = 0;
++    memset(tp->fallback, 0, sizeof(tp->fallback));
++    tp->fallback_dx = tp->fallback_dy = 0;
++    tp->scan_base_us = 0;
++}
++
++void hid_trackpad_free(HIDState *hs)
++{
++    g_free(hs->tp);
++    hs->tp = NULL;
++}
++
++static void hid_trackpad_event(DeviceState *dev, QemuConsole *src,
++                               QemuInputEvent *evt)
++{
++    HIDState *hs = (HIDState *)dev;
++    HIDTrackpadState *tp = hid_trackpad_state(hs);
++    int s;
++
++    if (!tp) {
++        return;
++    }
++    {
++        static int trace_en = -1;
++        if (trace_en < 0) {
++            trace_en = g_getenv("VMVGA_TOUCH_TRACE") != NULL;
++        }
++        if (trace_en) {
++            fprintf(stderr, "VMVGA-TOUCH tp kind=%d mtt_type=%d slot=%d axis=%d value=%d btn=%d\n",
++                    evt->type, evt->type == INPUT_EVENT_KIND_MTT
++                               ? evt->mtt.type : -1,
++                    evt->type == INPUT_EVENT_KIND_MTT ? evt->mtt.slot : -1,
++                    evt->type == INPUT_EVENT_KIND_MTT ? evt->mtt.axis : -1,
++                    evt->type == INPUT_EVENT_KIND_MTT ? evt->mtt.value : -1,
++                    evt->type == INPUT_EVENT_KIND_BTN ? evt->btn.down : -1);
++        }
++    }
++    switch (evt->type) {
++    case INPUT_EVENT_KIND_BTN:
++        if (evt->btn.button == INPUT_BUTTON_LEFT) {
++            tp->button_left = evt->btn.down;
++            tp->pending = true;
++        }
++        break;
++    case INPUT_EVENT_KIND_MTT:
++        s = evt->mtt.slot;
++        if (s < 0 || s >= HID_TRACKPAD_SLOTS) {
++            break;
++        }
++        switch (evt->mtt.type) {
++        case INPUT_MULTI_TOUCH_TYPE_BEGIN:
++        case INPUT_MULTI_TOUCH_TYPE_UPDATE:
++            tp->slot[s].active = true;
++            tp->slot[s].just_lifted = false;
++            tp->slot[s].tracking_id = evt->mtt.tracking_id;
++            tp->pending = true;
++            break;
++        case INPUT_MULTI_TOUCH_TYPE_END:
++            /* Keep the slot for exactly one frame with Tip Switch clear. */
++            tp->slot[s].just_lifted = true;
++            tp->pending = true;
++            break;
++        case INPUT_MULTI_TOUCH_TYPE_DATA:
++            if (tp->input_mode == 0x03) {
++                if (evt->mtt.axis == INPUT_AXIS_X) {
++                    tp->slot[s].x = evt->mtt.value;
++                } else if (evt->mtt.axis == INPUT_AXIS_Y) {
++                    tp->slot[s].y = evt->mtt.value;
++                }
++                tp->pending = true;
++            } else if (s == 0) {
++                int32_t v = evt->mtt.value;
++                int32_t prev = evt->mtt.axis == INPUT_AXIS_X
++                               ? tp->fallback_dx : tp->fallback_dy;
++                if (evt->mtt.axis == INPUT_AXIS_X) {
++                    tp->fallback_dx = v;
++                } else {
++                    tp->fallback_dy = v;
++                }
++                (void)prev;
++                tp->pending = true;
++            }
++            break;
++        default:
++            break;
++        }
++        break;
++    default:
++        break;
++    }
++}
++
++static int hid_trackpad_build_report(HIDState *hs)
++{
++    HIDTrackpadState *tp = hid_trackpad_state(hs);
++    uint8_t *b = tp->report;
++    int i, p = 0, count = 0;
++    uint64_t now_us, scan;
++
++    now_us = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 100; /* 100us ticks */
++    if (tp->scan_base_us == 0) {
++        tp->scan_base_us = now_us;
++    }
++    scan = now_us - tp->scan_base_us;
++
++    b[p++] = HID_TP_REPORT_TOUCHPAD;
++    for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
++        HIDTrackpadSlot *slot = &tp->slot[i];
++        uint8_t flags = 0;
++
++        if (slot->active) {
++            if (!slot->just_lifted) {
++                flags |= 1; /* tip switch */
++                count++;
++            }
++            flags |= 2; /* confidence */
++        }
++        b[p++] = flags;
++        b[p++] = (uint8_t)(slot->tracking_id < 0 ? 0 : slot->tracking_id);
++        b[p++] = slot->x & 0xff;
++        b[p++] = (slot->x >> 8) & 0xff;
++        b[p++] = slot->y & 0xff;
++        b[p++] = (slot->y >> 8) & 0xff;
++    }
++    /* Windows drops frames when Scan Time does not advance between reports. */
++    if (count > 0 && scan <= tp->last_scan) {
++        scan = tp->last_scan + 1;
++    }
++    tp->last_scan = scan;
++    b[p++] = scan & 0xff;
++    b[p++] = (scan >> 8) & 0xff;
++    b[p++] = count;
++    b[p++] = tp->button_left ? 1 : 0;
++    tp->report_len = p;
++    return p;
++}
++
++static void hid_trackpad_sync(DeviceState *dev)
++{
++    HIDState *hs = (HIDState *)dev;
++    HIDTrackpadState *tp = hid_trackpad_state(hs);
++    int i;
++
++    if (!tp || !tp->pending) {
++        return;
++    }
++    if (g_getenv("VMVGA_TOUCH_TRACE")) {
++        fprintf(stderr, "VMVGA-TOUCH sync mode=%d pending=%d\n",
++                tp->input_mode, tp->pending);
++    }
++    if (tp->input_mode == 0x03) {
++        hid_trackpad_build_report(hs);
++        tp->fallback_dx = tp->fallback_dy = 0;
++    } else {
++        int dx = MAX(-127, MIN(127, tp->fallback_dx / 4));
++        int dy = MAX(-127, MIN(127, tp->fallback_dy / 4));
++        tp->fallback[0] = HID_TP_REPORT_MOUSE;
++        tp->fallback[1] = tp->button_left ? 1 : 0;
++        tp->fallback[2] = (uint8_t)(int8_t)dx;
++        tp->fallback[3] = (uint8_t)(int8_t)(-dy);
++        tp->fallback_dx = tp->fallback_dy = 0;
++        tp->report_len = 0;
++    }
++
++    /* Final lift frame already sent; retire the cleared slots. */
++    for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
++        if (tp->slot[i].just_lifted) {
++            tp->slot[i].active = false;
++            tp->slot[i].just_lifted = false;
++            tp->slot[i].tracking_id = -1;
++        }
++    }
++    tp->pending = false;
++    hs->event(hs);
++}
++
++int hid_trackpad_poll(HIDState *hs, uint8_t *buf, int len)
++{
++    HIDTrackpadState *tp = hid_trackpad_state(hs);
++    const uint8_t *src;
++    int n;
++
++    if (!tp) {
++        return 0;
++    }
++    if (tp->input_mode == 0x03) {
++        if (tp->report_len == 0) {
++            hid_trackpad_build_report(hs);
++        }
++        src = tp->report;
++        n = tp->report_len;
++    } else {
++        src = tp->fallback;
++        n = sizeof(tp->fallback);
++    }
++    n = MIN(n, len);
++    memcpy(buf, src, n);
++    if (tp->input_mode == 0x03) {
++        tp->report_len = 0;
++    }
++    return n;
++}
++
++int hid_trackpad_get_feature(HIDState *hs, uint8_t report_id,
++                             uint8_t *buf, int len)
++{
++    HIDTrackpadState *tp = hid_trackpad_state(hs);
++    int n;
++
++    if (!tp) {
++        return 0;
++    }
++    if (g_getenv("VMVGA_TOUCH_TRACE")) {
++        fprintf(stderr, "VMVGA-TOUCH get_feature id=%d len=%d\n", report_id,
++                len);
++    }
++    switch (report_id) {
++    case HID_TP_REPORT_CONTACT_MAX:
++        if (len < 2) {
++            return 0;
++        }
++        buf[0] = HID_TP_REPORT_CONTACT_MAX;
++        buf[1] = HID_TRACKPAD_SLOTS;
++        return 2;
++    case HID_TP_REPORT_CERT:
++        n = MIN(len, HID_TP_CERT_SIZE + 1);
++        if (n <= 0) {
++            return 0;
++        }
++        buf[0] = HID_TP_REPORT_CERT;
++        memcpy(buf + 1, hid_trackpad_cert_blob, n - 1);
++        return n;
++    case HID_TP_REPORT_CONFIG:
++        if (len < 2) {
++            return 0;
++        }
++        buf[0] = HID_TP_REPORT_CONFIG;
++        buf[1] = tp->input_mode;
++        return 2;
++    case HID_TP_REPORT_BUTTON_TYPE:
++        if (len < 2) {
++            return 0;
++        }
++        buf[0] = HID_TP_REPORT_BUTTON_TYPE;
++        buf[1] = tp->button_type;
++        return 2;
++    case HID_TP_REPORT_SELECTIVE:
++        if (len < 3) {
++            return 0;
++        }
++        buf[0] = HID_TP_REPORT_SELECTIVE;
++        buf[1] = tp->selective_reporting;
++        buf[2] = tp->selective_reporting;
++        return 3;
++    case HID_TP_REPORT_LATENCY:
++        if (len < 2) {
++            return 0;
++        }
++        buf[0] = HID_TP_REPORT_LATENCY;
++        buf[1] = tp->latency_mode;
++        return 2;
++    default:
++        return 0;
++    }
++}
++
++int hid_trackpad_set_feature(HIDState *hs, uint8_t report_id,
++                             const uint8_t *buf, int len)
++{
++    HIDTrackpadState *tp = hid_trackpad_state(hs);
++
++    if (!tp || len < 2) {
++        return 0;
++    }
++    if (g_getenv("VMVGA_TOUCH_TRACE")) {
++        fprintf(stderr, "VMVGA-TOUCH set_feature id=%d value=%d len=%d\n",
++                report_id, buf[1], len);
++    }
++    switch (report_id) {
++    case HID_TP_REPORT_CONFIG:
++        tp->input_mode = buf[1];
++        if (tp->input_mode == 0x03) {
++            memset(tp->fallback, 0, sizeof(tp->fallback));
++            tp->fallback_dx = tp->fallback_dy = 0;
++            tp->report_len = 0;
++        }
++        return 2;
++    case HID_TP_REPORT_BUTTON_TYPE:
++        tp->button_type = buf[1];
++        return 2;
++    case HID_TP_REPORT_SELECTIVE:
++        tp->selective_reporting = buf[1];
++        return MIN(len, 3);
++    case HID_TP_REPORT_LATENCY:
++        tp->latency_mode = buf[1];
++        return 2;
++    default:
++        return 0;
++    }
++}
++
++static const VMStateDescription vmstate_hid_trackpad_state = {
++    .name = "hid-trackpad-state",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (const VMStateField[]) {
++        VMSTATE_UINT8(input_mode, HIDTrackpadState),
++        VMSTATE_UINT8(button_type, HIDTrackpadState),
++        VMSTATE_UINT8(selective_reporting, HIDTrackpadState),
++        VMSTATE_UINT8(latency_mode, HIDTrackpadState),
++        VMSTATE_UINT32(last_scan, HIDTrackpadState),
++        VMSTATE_BOOL(button_left, HIDTrackpadState),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
++const VMStateDescription vmstate_hid_trackpad = {
++    .name = "hid-trackpad",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (const VMStateField[]) {
++        VMSTATE_STRUCT_POINTER(tp, HIDState, vmstate_hid_trackpad_state,
++                              HIDTrackpadState),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
++static const QemuInputHandler hid_trackpad_handler = {
++    .name  = "QEMU HID Trackpad",
++    .mask  = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_MTT,
++    .event = hid_trackpad_event,
++    .sync  = hid_trackpad_sync,
++};
++
++const QemuInputHandler *hid_trackpad_get_handler(void)
++{
++    return &hid_trackpad_handler;
++}
+--- a/hw/input/meson.build
++++ b/hw/input/meson.build
+@@ -1,4 +1,4 @@
+-system_ss.add(files('hid.c'))
++system_ss.add(files('hid.c', 'hid-trackpad.c'))
+ system_ss.add(when: 'CONFIG_ADB', if_true: files('adb.c', 'adb-mouse.c', 'adb-kbd.c'))
+ system_ss.add(when: 'CONFIG_PCKBD', if_true: files('pckbd.c'))
+ system_ss.add(when: 'CONFIG_PL050', if_true: files('pl050.c'))
+--- a/hw/usb/dev-hid.c
++++ b/hw/usb/dev-hid.c
+@@ -33,6 +33,7 @@
+ #include "qemu/timer.h"
+ #include "hw/input/hid.h"
+ #include "hw/usb/hid.h"
++#include "hw/input/hid-trackpad.h"
+ #include "hw/core/qdev-properties.h"
+ #include "qom/object.h"
+ 
+@@ -43,9 +44,11 @@
+     uint32_t usb_version;
+     char *display;
+     uint32_t head;
++    char *model;
+ };
+ 
+ #define TYPE_USB_HID "usb-hid"
++#define TYPE_USB_TRACKPAD "usb-trackpad"
+ OBJECT_DECLARE_SIMPLE_TYPE(USBHIDState, USB_HID)
+ 
+ enum {
+@@ -60,6 +63,9 @@
+     STR_SERIAL_MOUSE,
+     STR_SERIAL_TABLET,
+     STR_SERIAL_KEYBOARD,
++    STR_PRODUCT_TRACKPAD,
++    STR_CONFIG_TRACKPAD,
++    STR_SERIAL_TRACKPAD,
+ };
+ 
+ static const USBDescStrings desc_strings = {
+@@ -74,6 +80,9 @@
+     [STR_SERIAL_MOUSE]     = "89126",
+     [STR_SERIAL_TABLET]    = "28754",
+     [STR_SERIAL_KEYBOARD]  = "68284",
++    [STR_PRODUCT_TRACKPAD] = "QEMU USB Trackpad",
++    [STR_CONFIG_TRACKPAD]  = "HID Precision Touchpad",
++    [STR_SERIAL_TRACKPAD]  = "31415",
+ };
+ 
+ static const USBDescIface desc_iface_mouse = {
+@@ -260,6 +269,48 @@
+     },
+ };
+ 
++static const USBDescIface desc_iface_trackpad = {
++    .bInterfaceNumber              = 0,
++    .bNumEndpoints                 = 1,
++    .bInterfaceClass               = USB_CLASS_HID,
++    .bInterfaceSubClass            = 0,
++    .bInterfaceProtocol            = 0,
++    .ndesc                         = 1,
++    .descs = (USBDescOther[]) {
++        {
++            .data = (uint8_t[]) {
++                0x09, USB_DT_HID, 0x01, 0x00, 0x00, 0x01,
++                USB_DT_REPORT, 0xdd, 0x01, /* 477 bytes */
++            },
++        },
++    },
++    .eps = (USBDescEndpoint[]) {
++        {
++            .bEndpointAddress      = USB_DIR_IN | 0x01,
++            .bmAttributes          = USB_ENDPOINT_XFER_INT,
++            .wMaxPacketSize        = 64,
++            .bInterval             = 4, /* high-speed: 1 ms */
++        },
++    },
++};
++
++static const USBDescDevice desc_device_trackpad = {
++    .bcdUSB                        = 0x0200,
++    .bMaxPacketSize0               = 64,
++    .bNumConfigurations            = 1,
++    .confs = (USBDescConfig[]) {
++        {
++            .bNumInterfaces        = 1,
++            .bConfigurationValue   = 1,
++            .iConfiguration        = STR_CONFIG_TRACKPAD,
++            .bmAttributes          = USB_CFG_ATT_ONE | USB_CFG_ATT_WAKEUP,
++            .bMaxPower             = 50,
++            .nif = 1,
++            .ifs = &desc_iface_trackpad,
++        },
++    },
++};
++
+ static const USBDescDevice desc_device_mouse = {
+     .bcdUSB                        = 0x0100,
+     .bMaxPacketSize0               = 8,
+@@ -366,6 +417,21 @@
+     .SelectiveSuspendEnabled = true,
+ };
+ 
++static const USBDesc desc_trackpad = {
++    .id = {
++        .idVendor          = 0x0627,
++        .idProduct         = 0x0009,
++        .bcdDevice         = 0,
++        .iManufacturer     = STR_MANUFACTURER,
++        .iProduct          = STR_PRODUCT_TRACKPAD,
++        .iSerialNumber     = STR_SERIAL_TRACKPAD,
++    },
++    .full = &desc_device_trackpad,
++    .high = &desc_device_trackpad,
++    .str  = desc_strings,
++    .msos = &desc_msos_suspend,
++};
++
+ static const USBDesc desc_mouse = {
+     .id = {
+         .idVendor          = 0x0627,
+@@ -601,6 +667,12 @@
+                 memcpy(data, qemu_keyboard_hid_report_descriptor,
+                        sizeof(qemu_keyboard_hid_report_descriptor));
+                 p->actual_length = sizeof(qemu_keyboard_hid_report_descriptor);
++            } else if (hs->kind == HID_TRACKPAD) {
++                size_t tp_len;
++                const uint8_t *tp_desc =
++                    hid_trackpad_report_descriptor(&tp_len);
++                memcpy(data, tp_desc, MIN(tp_len, length));
++                p->actual_length = MIN(tp_len, length);
+             }
+             break;
+         default:
+@@ -612,24 +684,37 @@
+             p->actual_length = hid_pointer_poll(hs, data, length);
+         } else if (hs->kind == HID_KEYBOARD) {
+             p->actual_length = hid_keyboard_poll(hs, data, length);
++        } else if (hs->kind == HID_TRACKPAD) {
++            if ((value >> 8) == 3 /* HID_FEATURE_REPORT */) {
++                p->actual_length = hid_trackpad_get_feature(hs,
++                                                            value & 0xff,
++                                                            data, length);
++            } else {
++                p->actual_length = hid_trackpad_poll(hs, data, length);
++            }
+         }
+         break;
+     case HID_SET_REPORT:
+         if (hs->kind == HID_KEYBOARD) {
+             p->actual_length = hid_keyboard_write(hs, data, length);
++        } else if (hs->kind == HID_TRACKPAD) {
++            p->actual_length = hid_trackpad_set_feature(hs, value & 0xff,
++                                                       data, length);
+         } else {
+             goto fail;
+         }
+         break;
+     case HID_GET_PROTOCOL:
+-        if (hs->kind != HID_KEYBOARD && hs->kind != HID_MOUSE) {
++        if (hs->kind != HID_KEYBOARD && hs->kind != HID_MOUSE &&
++            hs->kind != HID_TRACKPAD) {
+             goto fail;
+         }
+         data[0] = hs->protocol;
+         p->actual_length = 1;
+         break;
+     case HID_SET_PROTOCOL:
+-        if (hs->kind != HID_KEYBOARD && hs->kind != HID_MOUSE) {
++        if (hs->kind != HID_KEYBOARD && hs->kind != HID_MOUSE &&
++            hs->kind != HID_TRACKPAD) {
+             goto fail;
+         }
+         hs->protocol = value;
+@@ -674,6 +759,8 @@
+                 len = hid_pointer_poll(hs, buf, p->iov.size);
+             } else if (hs->kind == HID_KEYBOARD) {
+                 len = hid_keyboard_poll(hs, buf, p->iov.size);
++            } else if (hs->kind == HID_TRACKPAD) {
++                len = hid_trackpad_poll(hs, buf, p->iov.size);
+             }
+             usb_packet_copy(p, buf, len);
+         } else {
+@@ -731,6 +818,17 @@
+     usb_hid_initfn(dev, HID_TABLET, &desc_tablet, &desc_tablet2, errp);
+ }
+ 
++static void usb_trackpad_realize(USBDevice *dev, Error **errp)
++{
++    USBHIDState *us = USB_HID(dev);
++
++    if (us->model && strcmp(us->model, "ptp") != 0) {
++        error_setg(errp, "usb-trackpad: unsupported model '%s'", us->model);
++        return;
++    }
++    usb_hid_initfn(dev, HID_TRACKPAD, &desc_trackpad, &desc_trackpad, errp);
++}
++
+ static void usb_mouse_realize(USBDevice *dev, Error **errp)
+ {
+     usb_hid_initfn(dev, HID_MOUSE, &desc_mouse, &desc_mouse2, errp);
+@@ -774,6 +872,17 @@
+     }
+ };
+ 
++static const VMStateDescription vmstate_usb_trackpad = {
++    .name = "usb-trackpad",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (const VMStateField[]) {
++        VMSTATE_USB_DEVICE(dev, USBHIDState),
++        VMSTATE_STRUCT(hid, USBHIDState, 0, vmstate_hid_trackpad, HIDState),
++        VMSTATE_END_OF_LIST()
++    }
++};
++
+ static void usb_hid_class_initfn(ObjectClass *klass, const void *data)
+ {
+     USBDeviceClass *uc = USB_DEVICE_CLASS(klass);
+@@ -865,6 +974,30 @@
+     .secure        = true,
+ };
+ 
++static const Property usb_trackpad_properties[] = {
++    DEFINE_PROP_UINT32("usb_version", USBHIDState, usb_version, 2),
++    DEFINE_PROP_STRING("model", USBHIDState, model),
++};
++
++static void usb_trackpad_class_initfn(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    USBDeviceClass *uc = USB_DEVICE_CLASS(klass);
++
++    uc->realize      = usb_trackpad_realize;
++    uc->product_desc = "QEMU USB Trackpad";
++    dc->vmsd         = &vmstate_usb_trackpad;
++    device_class_set_props(dc, usb_trackpad_properties);
++    set_bit(DEVICE_CATEGORY_INPUT, dc->categories);
++}
++
++static const TypeInfo usb_trackpad_info = {
++    .name          = TYPE_USB_TRACKPAD,
++    .parent        = TYPE_USB_HID,
++    .class_init    = usb_trackpad_class_initfn,
++    .secure        = true,
++};
++
+ static void usb_hid_register_types(void)
+ {
+     type_register_static(&usb_hid_type_info);
+@@ -874,6 +1007,7 @@
+     usb_legacy_register("usb-mouse", "mouse", NULL);
+     type_register_static(&usb_keyboard_info);
+     usb_legacy_register("usb-kbd", "keyboard", NULL);
++    type_register_static(&usb_trackpad_info);
+ }
+ 
+ type_init(usb_hid_register_types)
+--- a/include/hw/input/hid.h
++++ b/include/hw/input/hid.h
+@@ -3,9 +3,12 @@
+ 
+ #include "ui/input.h"
+ 
+-#define HID_MOUSE     1
+-#define HID_TABLET    2
+-#define HID_KEYBOARD  3
++#define HID_MOUSE      1
++#define HID_TABLET     2
++#define HID_KEYBOARD   3
++#define HID_TRACKPAD   4
++
++typedef struct HIDTrackpadState HIDTrackpadState;
+ 
+ typedef struct HIDPointerEvent {
+     int32_t xdx, ydy; /* relative iff it's a mouse, otherwise absolute */
+@@ -36,6 +39,7 @@
+     union {
+         HIDMouseState ptr;
+         HIDKeyboardState kbd;
++        HIDTrackpadState *tp;
+     };
+     uint32_t head; /* index into circular queue */
+     uint32_t n;
+--- a/include/hw/input/hid-trackpad.h
++++ b/include/hw/input/hid-trackpad.h
+@@ -0,0 +1,63 @@
++#ifndef QEMU_HID_TRACKPAD_H
++#define QEMU_HID_TRACKPAD_H
++
++#include "ui/input.h"
++#include "hw/input/hid.h"
++#include "migration/vmstate.h"
++
++extern const VMStateDescription vmstate_hid_trackpad;
++
++#define HID_TRACKPAD_SLOTS 5
++
++/* Report IDs used by the PTP personality. */
++#define HID_TP_REPORT_TOUCHPAD   0x01
++#define HID_TP_REPORT_CERT       0x02
++#define HID_TP_REPORT_CONFIG     0x03
++#define HID_TP_REPORT_MOUSE      0x04
++#define HID_TP_REPORT_CONTACT_MAX 0x05
++#define HID_TP_REPORT_BUTTON_TYPE 0x06
++#define HID_TP_REPORT_SELECTIVE  0x07
++#define HID_TP_REPORT_LATENCY    0x08
++
++#define HID_TP_CERT_SIZE 256
++#define HID_TP_REPORT_SIZE 64
++
++typedef struct HIDTrackpadSlot {
++    int x;
++    int y;
++    int tracking_id;
++    bool active;
++    bool just_lifted;
++} HIDTrackpadSlot;
++
++typedef struct HIDTrackpadState {
++    HIDTrackpadSlot slot[HID_TRACKPAD_SLOTS];
++    uint8_t input_mode;
++    uint8_t button_type;
++    uint8_t selective_reporting;
++    uint8_t latency_mode;
++    uint32_t last_scan;
++    bool button_left;
++    bool pending;
++    uint8_t report[HID_TP_REPORT_SIZE];
++    int report_len;
++    uint8_t fallback[4];
++    int fallback_dx;
++    int fallback_dy;
++    int64_t scan_base_us;
++    QEMUTimer *lift_timer;
++} HIDTrackpadState;
++
++void hid_trackpad_init(HIDState *hs);
++void hid_trackpad_reset(HIDState *hs);
++void hid_trackpad_free(HIDState *hs);
++int hid_trackpad_poll(HIDState *hs, uint8_t *buf, int len);
++
++const QemuInputHandler *hid_trackpad_get_handler(void);
++const uint8_t *hid_trackpad_report_descriptor(size_t *len);
++int hid_trackpad_get_feature(HIDState *hs, uint8_t report_id,
++                             uint8_t *buf, int len);
++int hid_trackpad_set_feature(HIDState *hs, uint8_t report_id,
++                             const uint8_t *buf, int len);
++
++#endif
+--- a/ui/gtk.c
++++ b/ui/gtk.c
+@@ -1317,6 +1317,18 @@
+     uint64_t num_slot = GPOINTER_TO_UINT(touch->sequence);
+     int type = -1;
+ 
++    {
++        static int trace_en = -1;
++        if (trace_en < 0) {
++            trace_en = g_getenv("VMVGA_TOUCH_TRACE") != NULL;
++        }
++        if (trace_en) {
++            fprintf(stderr, "VMVGA-TOUCH gdk type=%d slot=%llu x=%.1f y=%.1f\n",
++                    touch->type, (unsigned long long)num_slot, touch->x,
++                    touch->y);
++        }
++    }
++
+     switch (touch->type) {
+     case GDK_TOUCH_BEGIN:
+         type = INPUT_MULTI_TOUCH_TYPE_BEGIN;
+@@ -2072,7 +2084,23 @@
+ {
+     VirtualConsole *vc = opaque;
+     GtkDisplayState *s = vc->s;
++    Error *err = NULL;
++    int i;
+ 
++    /* End any in-flight contacts before Alt-Tab swallows their lift events. */
++    for (i = 0; i < INPUT_EVENT_SLOTS_MAX; i++) {
++        if (touch_slots[i].tracking_id == -1) {
++            continue;
++        }
++        qemu_input_touch_event(vc->gfx.dcl.con, touch_slots, i,
++                               vc->gfx.ds ? surface_width(vc->gfx.ds) : 0,
++                               vc->gfx.ds ? surface_height(vc->gfx.ds) : 0,
++                               touch_slots[i].x, touch_slots[i].y,
++                               INPUT_MULTI_TOUCH_TYPE_END, &err);
++        if (err) {
++            warn_report_err(err);
++        }
++    }
+     win32_kbd_set_window(NULL);
+     gtk_release_modifiers(s);
+     return TRUE;

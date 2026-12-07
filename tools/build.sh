@@ -724,6 +724,21 @@ patch_apply() {
         [ -n "$g" ] && flags+=("$g")
     done < <(patch_resolve "$eng" "$@")
     [ "${#flags[@]}" -gt 0 ] || return 0
+
+    # The NNNN- filename prefix encodes layering. Dependency resolution can
+    # emit a dep-free patch before the overlay it extends, so apply in
+    # filename order instead. VMM_DEPS still controls which units are selected.
+    local -A byname=()
+    local -a ordered=()
+    local name
+    for g in "${flags[@]}"; do
+        byname["$(basename "$(patch_rel "$eng" "$g")")"]="$g"
+    done
+    while IFS= read -r name; do
+        [ -n "$name" ] && ordered+=("${byname[$name]}")
+    done < <(printf '%s\n' "${!byname[@]}" | LC_ALL=C sort)
+    flags=("${ordered[@]}")
+
     local stamp="$tree/.vmm-patched" wanted
     wanted=$(patchset_hash "$eng" "${flags[@]}")
     if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$wanted" ]; then
@@ -833,8 +848,10 @@ unit_install_run() {
         kind=$(unit_kind "${id%%:*}" "$flag")
         [ "$kind" = install ] && install_flags+=("${flag%-install}")
     done < <(unit_resolve "$eng" "$patches")
-    [ "${#install_flags[@]}" -gt 0 ] &&
+    if [ "${#install_flags[@]}" -gt 0 ]; then
         patch_install_extra "$eng" "${install_flags[@]}"
+    fi
+    return 0
 }
 
 # One executor for a resolved unit.  Cross-page patch units are reported and

@@ -35,10 +35,10 @@ index 106e75ec2..01bf052d7 100644
   "ash",
   "libc",
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index f73543721..4c7c9e455 100644
+index f73543721..2e639736e 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -942,6 +942,32 @@ RvgStatus rvg_graphics_device_read_display_at(RvgGraphicsDevice *device,
+@@ -942,6 +942,40 @@ RvgStatus rvg_graphics_device_read_display_at(RvgGraphicsDevice *device,
  RvgDisplayCoord rvg_graphics_device_cursor_position_at(const RvgGraphicsDevice *device,
                                                         uint32_t display);
  
@@ -54,7 +54,8 @@ index f73543721..4c7c9e455 100644
 +RvgStatus rvg_graphics_device_clear_gtk_surface(RvgGraphicsDevice *device,
 +    uint32_t display);
 +
-+// Direct presentation of an external dma-buf scanout (virtio-vga-gl/Venus).
++// Direct presentation of an external dma-buf scanout. Used by CachyOS
++// virtio-vga-gl (Venus) and Windows vmvga, not only the reims device.
 +// Takes ownership of `fd`; the pixel rows are `width` x `height` BGRA8,
 +// `stride` bytes apart, starting `offset` bytes into the mapping.
 +uint32_t rvg_gtk_dmabuf_install(int fd, void *xdisplay, uint64_t xid,
@@ -64,6 +65,13 @@ index f73543721..4c7c9e455 100644
 +void rvg_gtk_dmabuf_present(void);
 +void rvg_gtk_dmabuf_resize(uint32_t width, uint32_t height);
 +void rvg_gtk_dmabuf_release(void);
++
++// Neutral aliases for call sites that are not the reims macOS pipeline.
++#define vmm_gtk_dmabuf_install rvg_gtk_dmabuf_install
++#define vmm_gtk_dmabuf_update  rvg_gtk_dmabuf_update
++#define vmm_gtk_dmabuf_present rvg_gtk_dmabuf_present
++#define vmm_gtk_dmabuf_resize  rvg_gtk_dmabuf_resize
++#define vmm_gtk_dmabuf_release rvg_gtk_dmabuf_release
 +
 +/// Returns the number of displays (reads) in the device.
 +size_t rvg_graphics_device_reads_len(RvgGraphicsDevice *device);
@@ -554,7 +562,7 @@ index 9ce42b2b6..05e690a78 100644
  
 diff --git a/crates/reims-vgpu/src/graphics/gtk_dmabuf.rs b/crates/reims-vgpu/src/graphics/gtk_dmabuf.rs
 new file mode 100644
-index 000000000..fe8496dad
+index 000000000..7a83edcfc
 --- /dev/null
 +++ b/crates/reims-vgpu/src/graphics/gtk_dmabuf.rs
 @@ -0,0 +1,221 @@
@@ -690,7 +698,7 @@ index 000000000..fe8496dad
 +        )));
 +        *shown.scanout.lock() = Some(Scanout { width, height, stride, offset: u64::from(offset) });
 +
-+        let screen = match GtkSurfaceScreen::new(
++        let screen = match GtkSurfaceScreen::new_rt(
 +            &platform, &region, &shown, &presented, xdisplay, xid, width16, height16,
 +        ) {
 +            Ok(screen) => screen,

@@ -13,7 +13,7 @@
  #include "system/system.h"
 +#include <reims_vgpu.h>
  
- /* REIMS: the device's Vulkan presenter draws this console's widget directly.
+ /*  the device's Vulkan presenter draws this console's widget directly.
   * QEMU's EGL console would otherwise read the display back into a surface and
 @@ -43,6 +44,44 @@
      return reims;
@@ -42,7 +42,7 @@
 + * go through EGL, or the guest's response to input is invisible. */
 +static bool gd_egl_is_direct_dmabuf(VirtualConsole *vc)
 +{
-+    return gd_egl_is_virtio_dmabuf(vc) && vc->gfx.reims_direct_dmabuf;
++    return gd_egl_is_virtio_dmabuf(vc) && vc->gfx.direct_dmabuf;
 +}
 +
 +static bool gd_egl_direct_surface(VirtualConsole *vc, Display **dpy, uint64_t *xid)
@@ -83,7 +83,7 @@
  {
      VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
  
-+    vc->gfx.reims_direct_dmabuf = false;
++    vc->gfx.direct_dmabuf = false;
      vc->gfx.x = x;
      vc->gfx.y = y;
      vc->gfx.w = w;
@@ -129,18 +129,18 @@
 +                gtk_widget_set_size_request(vc->gfx.drawing_area, info.width, info.height);
 +            }
 +            int fd = dup(fds[0]);
-+            uint32_t rc = fd >= 0 ? rvg_gtk_dmabuf_update(fd, w, h, strides[0], offsets[0]) : 1;
++            uint32_t rc = fd >= 0 ? vmm_gtk_dmabuf_update(fd, w, h, strides[0], offsets[0]) : 1;
 +            if (rc != 0) {
 +                fd = dup(fds[0]);
-+                rc = fd >= 0 ? rvg_gtk_dmabuf_install(fd, xdisplay, xid, w, h,
++                rc = fd >= 0 ? vmm_gtk_dmabuf_install(fd, xdisplay, xid, w, h,
 +                                                     strides[0], offsets[0]) : 1;
 +            }
-+            vc->gfx.reims_direct_dmabuf = (rc == 0);
++            vc->gfx.direct_dmabuf = (rc == 0);
 +        }
 +        return;
 +    }
 +
-+    vc->gfx.reims_direct_dmabuf = false;
++    vc->gfx.direct_dmabuf = false;
      eglMakeCurrent(qemu_egl_display, vc->gfx.esurface,
                     vc->gfx.esurface, vc->gfx.ectx);
  
@@ -149,7 +149,7 @@
          return;
      }
 +    if (gd_egl_is_direct_dmabuf(vc)) {
-+        rvg_gtk_dmabuf_present();
++        vmm_gtk_dmabuf_present();
 +        return;
 +    }
  
@@ -176,7 +176,7 @@
 +    obj = object_property_get_link(OBJECT(vc->gfx.dcl.con), "device", &err);
 +    direct = obj && object_dynamic_cast(obj, "virtio-vga-gl");
 +    error_free(err);
-+    return direct && vc->gfx.reims_direct_dmabuf;
++    return direct && vc->gfx.direct_dmabuf;
 +}
 +
  #ifdef G_OS_WIN32
@@ -187,7 +187,7 @@
          error_free(err);
      }
 +    if (gd_is_direct_dmabuf(vc)) {
-+        rvg_gtk_dmabuf_resize(width, height);
++        vmm_gtk_dmabuf_resize(width, height);
 +    }
      const int gs = gdk_window_get_scale_factor(window);
  
@@ -204,10 +204,10 @@
      if (vc->gfx.gls) {
 @@ -2413,6 +2437,9 @@
  
- static void reims_gtk_unrealize(GtkWidget *widget, VirtualConsole *vc)
+ static void gtk_surface_unrealize(GtkWidget *widget, VirtualConsole *vc)
  {
 +    if (gd_is_direct_dmabuf(vc)) {
-+        rvg_gtk_dmabuf_release();
++        vmm_gtk_dmabuf_release();
 +    }
      if (!vc->gfx.dcl.con) {
          return;
@@ -216,26 +216,26 @@
      uint32_t head = qemu_console_get_head(vc->gfx.dcl.con);
      rvg_graphics_device_clear_gtk_surface(dev, head);
      vc->gfx.xdisplay = NULL;
-+    vc->gfx.reims_direct_dmabuf = false;
++    vc->gfx.direct_dmabuf = false;
      vc->gfx.xid = 0;
      error_free(err);
  }
 @@ -2621,6 +2649,7 @@
  
-     /* REIMS: initialize surface state */
+     /*  initialize surface state */
      vc->gfx.xdisplay = NULL;
-+    vc->gfx.reims_direct_dmabuf = false;
++    vc->gfx.direct_dmabuf = false;
      vc->gfx.xid = 0;
  
  #if defined(CONFIG_OPENGL)
 --- a/include/ui/gtk.h
 +++ b/include/ui/gtk.h
 @@ -47,6 +47,8 @@
-     /* REIMS GTK surface state */
+     /* GTK scanout surface state (reims device and direct-dmabuf paths) */
      Display *xdisplay;
      uint64_t xid;
 +    /* The guest is scanning out a blob dma-buf through the Vulkan presenter. */
-+    bool reims_direct_dmabuf;
++    bool direct_dmabuf;
  #if defined(CONFIG_OPENGL)
      QemuGLShader *gls;
      EGLContext ectx;
@@ -250,3 +250,28 @@
  RvgGraphicsDevice *reims_graphics_pci_device(Object *obj)
  {
      return REIMS_GRAPHICS_PCI(obj)->device;
+--- a/ui/gtk-egl.c	2026-12-07 18:56:23.844176520 +0530
++++ b/ui/gtk-egl.c	2026-12-08 00:47:30.155237305 +0530
+@@ -433,6 +433,10 @@
+ {
+     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
+ 
++    if (vc->gfx.direct_dmabuf) {
++        vmm_gtk_dmabuf_release();
++        vc->gfx.direct_dmabuf = false;
++    }
+     vc->gfx.w = 0;
+     vc->gfx.h = 0;
+     gtk_egl_set_scanout_mode(vc, false);
+--- a/ui/gtk.c	2026-12-07 18:56:23.844453982 +0530
++++ b/ui/gtk.c	2026-12-08 00:47:30.155135680 +0530
+@@ -996,6 +996,9 @@
+         error_free(reims_err);
+     }
+     if (gd_is_direct_dmabuf(vc)) {
++        /* Damage-driven re-blit: present the last scanout on GTK damage so
++         * the window does not stay on a stale frame. */
++        vmm_gtk_dmabuf_present();
+         return FALSE;
+     }
+ 

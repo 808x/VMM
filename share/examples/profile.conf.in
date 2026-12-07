@@ -132,4 +132,7 @@ VMM_CORES=$(( VCPUS_SHARED / VMM_THREADS ))
 VENUS_MEM=$(( TOTAL_MEM / 16 ))
 [ "$VENUS_MEM" -lt $(( 512 * 1024 )) ] && VENUS_MEM=$(( 512 * 1024 ))
 [ "$VENUS_MEM" -gt $(( 2 * GIB )) ] && VENUS_MEM=$(( 2 * GIB ))
+# The VirtIO-GPU hostmem BAR must be a power-of-two size.
+_pow=1; while [ $(( _pow * 2 )) -le "$VENUS_MEM" ]; do _pow=$(( _pow * 2 )); done
+VENUS_MEM=$_pow
 true

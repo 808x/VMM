@@ -27,7 +27,7 @@
      double preferred_scale;
      double scale_x;
      double scale_y;
-+    /* REIMS GTK surface state */
++    /* GTK scanout surface state (reims device and direct-dmabuf paths) */
 +    Display *xdisplay;
 +    uint64_t xid;
  #if defined(CONFIG_OPENGL)
@@ -54,7 +54,7 @@
      double pw = width, ph = height;
      double sx = vc->gfx.scale_x, sy = vc->gfx.scale_y;
      GdkWindow *window = gtk_widget_get_window(GTK_WIDGET(area));
-+    /* REIMS: notify the device of the new drawable size. */
++    /*  notify the device of the new drawable size. */
 +    if (vc->gfx.dcl.con) {
 +        Error *err = NULL;
 +        Object *obj = object_property_get_link(OBJECT(vc->gfx.dcl.con), "device", &err);
@@ -74,7 +74,7 @@
      int ww_widget, wh_widget, ww_surface, wh_surface;
      int fbw, fbh;
  
-+    /* REIMS: its Vulkan presenter draws the widget directly. Never let
++    /*  its Vulkan presenter draws the widget directly. Never let
 +       GTK/QEMU also paint the console surface over it (X11's EGL draw
 +       would otherwise cover the guest's frame). */
 +    if (vc->gfx.dcl.con) {
@@ -92,7 +92,7 @@
      if (vc->gfx.gls) {
          if (gtk_use_gl_area) {
 -            /* invoke render callback please */
-+            /* REIMS: if this console's device is reims-graphics-pci,
++            /*  if this console's device is reims-graphics-pci,
 +             * the Vulkan present is driven by the device, not by GTK's GL area.
 +             * Skip the normal draw and return FALSE so GTK doesn't paint.
 +             */
@@ -112,7 +112,7 @@
  
  /** Window Creation **/
  
-+static void reims_gtk_realize(GtkWidget *widget, VirtualConsole *vc)
++static void gtk_surface_realize(GtkWidget *widget, VirtualConsole *vc)
 +{
 +    error_report("REIMS-GTK: realize fired con=%p", (void *)vc->gfx.dcl.con);
 +    if (!vc->gfx.dcl.con) {
@@ -158,7 +158,7 @@
 +    error_free(err);
 +}
 +
-+static void reims_gtk_unrealize(GtkWidget *widget, VirtualConsole *vc)
++static void gtk_surface_unrealize(GtkWidget *widget, VirtualConsole *vc)
 +{
 +    if (!vc->gfx.dcl.con) {
 +        return;
@@ -177,7 +177,7 @@
 +    error_free(err);
 +}
 +
-+static void reims_gtk_size_allocate(GtkWidget *widget,
++static void gtk_surface_size_allocate(GtkWidget *widget,
 +                                    GtkAllocation *allocation, void *opaque)
 +{
 +    VirtualConsole *vc = opaque;
@@ -206,14 +206,14 @@
                           G_CALLBACK(gd_resize_event), vc);
      }
  #endif
-+    /* REIMS: surface lifecycle, independent of the GL backend (X11 uses EGL,
++    /*  surface lifecycle, independent of the GL backend (X11 uses EGL,
 +       not GtkGLArea). */
 +    g_signal_connect(vc->gfx.drawing_area, "realize",
-+                     G_CALLBACK(reims_gtk_realize), vc);
++                     G_CALLBACK(gtk_surface_realize), vc);
 +    g_signal_connect(vc->gfx.drawing_area, "unrealize",
-+                     G_CALLBACK(reims_gtk_unrealize), vc);
++                     G_CALLBACK(gtk_surface_unrealize), vc);
 +    g_signal_connect(vc->gfx.drawing_area, "size-allocate",
-+                     G_CALLBACK(reims_gtk_size_allocate), vc);
++                     G_CALLBACK(gtk_surface_size_allocate), vc);
      if (qemu_console_is_graphic(vc->gfx.dcl.con)) {
          g_signal_connect(vc->gfx.drawing_area, "event",
                           G_CALLBACK(gd_event), vc);
@@ -221,7 +221,7 @@
      vc->gfx.scale_x = vc->gfx.preferred_scale;
      vc->gfx.scale_y = vc->gfx.preferred_scale;
  
-+    /* REIMS: initialize surface state */
++    /*  initialize surface state */
 +    vc->gfx.xdisplay = NULL;
 +    vc->gfx.xid = 0;
 +
@@ -234,7 +234,7 @@
  
  #include "system/system.h"
  
-+/* REIMS: the device's Vulkan presenter draws this console's widget directly.
++/*  the device's Vulkan presenter draws this console's widget directly.
 + * QEMU's EGL console would otherwise read the display back into a surface and
 + * paint it over the presenter: slow (a full GPU readback per refresh) and the
 + * wrong path. Skip every EGL console path for such a console. */
