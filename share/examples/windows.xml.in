@@ -162,7 +162,7 @@
     </channel>
     <input type='keyboard' bus='virtio'>
     </input>
-    <input type='tablet' bus='virtio'>
+    <input type='tablet' bus='usb'>
     </input>
     <graphics type='spice'>
       <listen type='none'/>
@@ -191,19 +191,13 @@
   </devices>
   <qemu:commandline>
     <qemu:arg value='-device'/>
-    <qemu:arg value='vmvga,debug=on,disp-width=1920,disp-height=1174'/>
-    <qemu:arg value='-device'/>
-    <qemu:arg value='intel-iommu,intremap=on,caching-mode=on,aw-bits=39'/>
+    <qemu:arg value='vmvga'/>
     <qemu:arg value='-display'/>
     <qemu:arg value='gtk,gl=on,window-close=off,show-menubar=off,show-tabs=off'/>
     <qemu:arg value='-device'/>
-    <qemu:arg value='virtio-multitouch-pci,multifunction=on,addr=0xa'/>
-    <qemu:arg value='-device'/>
-    <qemu:arg value='virtio-keyboard-pci,addr=0xa.0x1'/>
-    <qemu:arg value='-device'/>
     <qemu:arg value='qemu-xhci,p2=15,p3=15,id=xhci2,bus=pcie.0,addr=0x1a'/>
     <qemu:arg value='-device'/>
-    <qemu:arg value='usb-trackpad,model=ptp,bus=xhci2.0,port=1'/>
+    <qemu:arg value='usb-tablet,trackpad=ptp,bus=xhci2.0,port=1'/>
     <qemu:env name='DISPLAY' value=':0'/>
     <qemu:env name='DBUS_SESSION_BUS_ADDRESS' value='unix:path=/run/user/1000/bus'/>
     <qemu:env name='XDG_RUNTIME_DIR' value='/run/user/1000'/>

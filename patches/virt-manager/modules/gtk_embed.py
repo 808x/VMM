@@ -13,6 +13,8 @@ import ctypes
 import ctypes.util
 import os
 import re
+import select
+import threading
 import time
 
 import libvirt
@@ -21,6 +23,7 @@ import gi
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk
+from gi.repository import GLib
 from gi.repository import GObject
 from gi.repository import Gtk
 
@@ -38,7 +41,7 @@ from . import viewers as _vw
 from .viewers import SpiceViewer
 
 
-_EVENT_MASK = (1 << 17) | (1 << 15) | (1 << 16) | (1 << 9)
+_EVENT_MASK = (1 << 17) | (1 << 15) | (1 << 16) | (1 << 9) | (1 << 2)
 _SETMODE_INSERT = 0
 _SETMODE_DELETE = 1
 _UNLOCK_ATOM = b"_VIRTMGR_GTK_UNLOCK"
@@ -90,6 +93,88 @@ class _XWindowAttributes(ctypes.Structure):
 
 
 _xget_attrs_instance = _XWindowAttributes()
+
+
+# XEvent fields used by the create watcher.  XNextEvent writes a 192-byte
+# XEvent on LP64; the buffer is deliberately oversized.
+_ANY_EVENT = 0
+_BUTTON_PRESS = 4
+_CREATE_NOTIFY = 16
+_DESTROY_NOTIFY = 17
+_CONFIGURE_NOTIFY = 22
+_PROPERTY_NOTIFY = 28
+_SUBSTRUCTURE_NOTIFY_MASK = 1 << 19
+_PROPERTY_CHANGE_MASK = 1 << 22
+_STRUCTURE_NOTIFY_MASK = 1 << 17
+
+
+class _XAnyEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+    ]
+
+
+class _XCreateWindowEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("parent", ctypes.c_ulong),
+        ("window", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("border_width", ctypes.c_int),
+        ("override_redirect", ctypes.c_int),
+    ]
+
+
+class _XConfigureEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("event", ctypes.c_ulong),
+        ("window", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("border_width", ctypes.c_int),
+        ("above", ctypes.c_ulong),
+        ("override_redirect", ctypes.c_int),
+    ]
+
+
+class _XPropertyEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("atom", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("state", ctypes.c_int),
+    ]
+
+
+class _XDestroyWindowEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("event", ctypes.c_ulong),
+        ("window", ctypes.c_ulong),
+    ]
 
 
 class _XerrGuard:
@@ -145,6 +230,9 @@ def _xlib():
     if getattr(lib, "_embed_ready", False):
         return lib
 
+    lib.XInitThreads.argtypes = []
+    lib.XInitThreads.restype = ctypes.c_int
+    lib.XInitThreads()
     lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
     lib.XOpenDisplay.restype = ctypes.c_void_p
     lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
@@ -185,6 +273,13 @@ def _xlib():
     lib.XGetWindowAttributes.restype = ctypes.c_int
     lib.XSelectInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
                                  ctypes.c_long]
+    lib.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.XPending.argtypes = [ctypes.c_void_p]
+    lib.XPending.restype = ctypes.c_int
+    lib.XConnectionNumber.argtypes = [ctypes.c_void_p]
+    lib.XConnectionNumber.restype = ctypes.c_int
+    lib.XGrabServer.argtypes = [ctypes.c_void_p]
+    lib.XUngrabServer.argtypes = [ctypes.c_void_p]
     lib.XChangeSaveSet.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
                                    ctypes.c_int]
     lib.XQueryTree.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
@@ -267,6 +362,235 @@ def _window_map_state(lib, xd, xid):
     return _xget_attrs_instance.map_state
 
 
+class _XCreateWatcher:
+    """Watch root CreateNotify for a registered QEMU PID.
+
+    Started when the module is imported, before a domain can map its GTK
+    window.  The viewer registers its QEMU PID later; buffered CreateNotify
+    candidates are matched at that point, so the initial window is caught
+    even though the viewer attaches after QEMU starts.
+    """
+
+    def __init__(self):
+        self.lib = _xlib()
+        self.dpy = self.lib.XOpenDisplay(None)
+        if not self.dpy:
+            raise RuntimeError("cannot open X display")
+        # Raw X errors on a closing QEMU window must not exit the process.
+        self.lib.XSetErrorHandler(
+            ctypes.cast(self.lib._silent_handler, ctypes.c_void_p))
+        self.root = self.lib.XDefaultRootWindow(self.dpy)
+        self.lib.XSelectInput(self.dpy, self.root, _SUBSTRUCTURE_NOTIFY_MASK)
+        self._pid_atom = self.lib.XInternAtom(self.dpy, b"_NET_WM_PID", False)
+        self._name_atom = self.lib.XInternAtom(self.dpy, b"WM_NAME", False)
+        self._class_atom = self.lib.XInternAtom(self.dpy, b"WM_CLASS", False)
+        self._lock = threading.Lock()
+        self._entries = {}
+        self._candidates = {}
+        self._adopted = set()
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
+        self._thread = threading.Thread(
+            target=self._run, name="vmm-x-create-watcher", daemon=True)
+        self._thread.start()
+
+    def register(self, pid, vm_name, callback, width=0, height=0):
+        with self._lock:
+            self._entries[pid] = (vm_name, callback, width, height)
+        try:
+            os.write(self._wake_w, b"1")
+        except OSError:
+            pass
+
+    def unregister(self, pid):
+        with self._lock:
+            self._entries.pop(pid, None)
+
+    def arm(self, win, width=0, height=0):
+        """Grab the server briefly, size and unmap WIN before it can flash."""
+        self.lib.XGrabServer(self.dpy)
+        if width > 1 and height > 1:
+            self.lib.XResizeWindow(self.dpy, win, width, height)
+        self.lib.XUnmapWindow(self.dpy, win)
+        self.lib.XFlush(self.dpy)
+        self.lib.XUngrabServer(self.dpy)
+
+    def _run(self):
+        buf = ctypes.create_string_buffer(256)
+        xfd = self.lib.XConnectionNumber(self.dpy)
+        while True:
+            try:
+                readable, _, _ = select.select(
+                    [xfd, self._wake_r], [], [])
+            except InterruptedError:
+                continue
+            if self._wake_r in readable:
+                try:
+                    os.read(self._wake_r, 4096)
+                except OSError:
+                    pass
+                self._scan()
+            if xfd not in readable:
+                continue
+            while self.lib.XPending(self.dpy):
+                self.lib.XNextEvent(self.dpy, buf)
+                ev = ctypes.cast(buf, ctypes.POINTER(_XAnyEvent)).contents
+                if ev.type == _CREATE_NOTIFY:
+                    cev = ctypes.cast(
+                        buf, ctypes.POINTER(_XCreateWindowEvent)).contents
+                    if cev.parent == self.root and not cev.override_redirect:
+                        self._watch(cev.window)
+                elif ev.type == _PROPERTY_NOTIFY:
+                    pev = ctypes.cast(
+                        buf, ctypes.POINTER(_XPropertyEvent)).contents
+                    with self._lock:
+                        candidate = pev.window in self._candidates
+                    if candidate:
+                        self._check(pev.window)
+                elif ev.type == _CONFIGURE_NOTIFY:
+                    cev = ctypes.cast(
+                        buf, ctypes.POINTER(_XConfigureEvent)).contents
+                    with self._lock:
+                        candidate = cev.window in self._candidates
+                    if candidate:
+                        self._check(cev.window)
+                elif ev.type == _BUTTON_PRESS:
+                    # A click on the foreign QEMU child goes straight to it;
+                    # GTK never sees it, so restore X input focus here.
+                    self.lib.XSetInputFocus(self.dpy, ev.window, 2, 0)
+                    self.lib.XFlush(self.dpy)
+                elif ev.type == _DESTROY_NOTIFY:
+                    dev = ctypes.cast(
+                        buf, ctypes.POINTER(_XDestroyWindowEvent)).contents
+                    with self._lock:
+                        self._candidates.pop(dev.window, None)
+
+    def _scan(self):
+        for win in self._root_children():
+            self._watch(win)
+        with self._lock:
+            candidates = list(self._candidates)
+        for win in candidates:
+            self._check(win)
+
+    def _watch(self, win):
+        with self._lock:
+            if win in self._candidates or win in self._adopted:
+                return
+            known_pid = self._window_pid(win) in self._entries
+        if not known_pid and b"qemu" not in self._window_class(win).lower():
+            # Do not install property masks on every window on the display.
+            return
+        with self._lock:
+            self._candidates[win] = time.monotonic()
+        self.lib.XSelectInput(self.dpy, win,
+                              _PROPERTY_CHANGE_MASK | _STRUCTURE_NOTIFY_MASK)
+        self._check(win)
+
+    def _check(self, win):
+        pid = self._window_pid(win)
+        if not pid:
+            return
+        with self._lock:
+            entry = self._entries.get(pid)
+        if not entry:
+            return
+        vm_name, callback, width, height = entry
+        title = self._window_title(win)
+        prefix = ("QEMU (%s)" % vm_name).encode()
+        if title and not title.startswith(prefix):
+            return
+        if not title:
+            size = _window_size(self.lib, self.dpy, win)
+            if not size or size[0] < 64 or size[1] < 64:
+                return
+        with self._lock:
+            if win in self._adopted:
+                return
+            self._adopted.add(win)
+            self._candidates.pop(win, None)
+        try:
+            callback(win, width, height)
+        except Exception as e:
+            log.debug("Create watcher callback failed: %s", e)
+
+    def _children(self, win):
+        rret = ctypes.c_long()
+        pret = ctypes.c_long()
+        wins = ctypes.POINTER(ctypes.c_long)()
+        nwins = ctypes.c_uint()
+        if not self.lib.XQueryTree(self.dpy, win, ctypes.byref(rret),
+                                   ctypes.byref(pret), ctypes.byref(wins),
+                                   ctypes.byref(nwins)):
+            return []
+        try:
+            return [wins[i] for i in range(nwins.value)]
+        finally:
+            self.lib.XFree(wins)
+
+    def _root_children(self):
+        out = []
+        for win in self._children(self.root):
+            out.append(win)
+            # Reparenting WMs wrap clients in a frame.
+            out.extend(self._children(win))
+        return out
+
+    def _prop(self, win, atom):
+        rtype = ctypes.c_ulong()
+        rfmt = ctypes.c_int()
+        nitems = ctypes.c_ulong()
+        after = ctypes.c_ulong()
+        data = ctypes.c_void_p()
+        if self.lib.XGetWindowProperty(
+                self.dpy, win, atom, 0, 128, 0, 0,
+                ctypes.byref(rtype), ctypes.byref(rfmt),
+                ctypes.byref(nitems), ctypes.byref(after),
+                ctypes.byref(data)) != 0 or not data:
+            return None
+        try:
+            width = (ctypes.sizeof(ctypes.c_long)
+                     if rfmt.value == 32 else 1)
+            return ctypes.string_at(data, nitems.value * width)
+        finally:
+            self.lib.XFree(data)
+
+    def _window_pid(self, win):
+        raw = self._prop(win, self._pid_atom)
+        if not raw or len(raw) < ctypes.sizeof(ctypes.c_long):
+            return None
+        return ctypes.c_ulong.from_buffer_copy(raw).value & 0xFFFFFFFF
+
+    def _window_title(self, win):
+        raw = self._prop(win, self._name_atom)
+        return raw or b""
+
+    def _window_class(self, win):
+        raw = self._prop(win, self._class_atom)
+        return raw or b""
+
+
+_create_watcher = None
+_create_watcher_lock = threading.Lock()
+
+
+def get_create_watcher():
+    global _create_watcher
+    with _create_watcher_lock:
+        if _create_watcher is False:
+            return None
+        if _create_watcher is not None:
+            return _create_watcher
+        try:
+            _create_watcher = _XCreateWatcher()
+        except Exception as e:
+            log.warning("X create watcher unavailable: %s", e)
+            _create_watcher = False
+            return None
+        return _create_watcher
+
+
 class GtkEmbedSpiceViewer(SpiceViewer):
     """SPICE session with QEMU's GTK window as the video surface."""
 
@@ -281,10 +605,12 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         self._qemu_pid = None
         self._qemu_xid = None
         self._reparented = False
+        self._toplevel_focus_hooked = False
         self._window_check_id = None
         self._gtk_viewport = None
         self._drawing_area = None
         self._resize_widget = None
+        self._create_watcher = None
 
         self._spice_gidx = None
         self._find_spice_graphics_device()
@@ -413,7 +739,58 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         self._init_display()
         self._qemu_pid = self._discover_qemu_pid()
         self._create_gtk_display_widget()
+        self._register_create_watcher()
         self._arm_window_check()
+
+    def _register_create_watcher(self):
+        if not self._qemu_pid:
+            return
+        watcher = get_create_watcher()
+        if not watcher:
+            return
+        width = height = 0
+        if self._gtk_viewport:
+            alloc = self._gtk_viewport.get_allocation()
+            width, height = alloc.width, alloc.height
+            if width <= 1 or height <= 1:
+                top = self._gtk_viewport.get_toplevel()
+                if top:
+                    alloc = top.get_allocation()
+                    width, height = alloc.width, alloc.height
+        self._create_watcher = watcher
+        watcher.register(self._qemu_pid, self._vm.get_name(),
+                         self._on_qemu_window_created, width, height)
+
+    def _unregister_create_watcher(self):
+        watcher = getattr(self, "_create_watcher", None)
+        if watcher and self._qemu_pid:
+            watcher.unregister(self._qemu_pid)
+        self._create_watcher = None
+
+    def _on_qemu_window_created(self, win, width, height):
+        if self._reparented:
+            return
+        watcher = getattr(self, "_create_watcher", None)
+        if not watcher:
+            return
+        try:
+            # Size and unmap before the main loop can paint the standalone
+            # window, so its first mapped frame is the VMM console size.
+            watcher.arm(win, width, height)
+            GLib.idle_add(self._adopt_created_window, win)
+        except Exception as e:
+            log.debug("Could not arm created QEMU window: %s", e)
+
+    def _adopt_created_window(self, win):
+        if self._reparented:
+            return False
+        self._qemu_xid = win
+        if self._reparent_gtk_window(map_window=True):
+            self._cancel_window_check()
+            self.emit("connected")
+        else:
+            self._qemu_xid = None
+        return False
 
     def _discover_qemu_pid(self):
         pid = self._read_pid_file(self._find_pid_file())
@@ -524,10 +901,16 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         leaves the guest on 640x480 with no DISPLAY_CHANGED. GTK only sizes
         the viewport; we size this container and the QEMU child inside it.
         """
-        if getattr(self, "_embed_container_xid", 0):
-            return self._embed_container_xid
-        parent = lib.XCreateSimpleWindow(xd, gwin.get_xid(), 0, 0, w, h,
-                                         0, 0, 0)
+        existing = getattr(self, "_embed_container_xid", 0)
+        if existing:
+            if w > 1 and h > 1:
+                lib.XResizeWindow(xd, existing, w, h)
+                lib.XFlush(xd)
+            return existing
+        create_w = w if w > 1 else 640
+        create_h = h if h > 1 else 480
+        parent = lib.XCreateSimpleWindow(xd, gwin.get_xid(), 0, 0,
+                                         create_w, create_h, 0, 0, 0)
         if not parent:
             return 0
         lib.XMapWindow(xd, parent)
@@ -557,13 +940,15 @@ class GtkEmbedSpiceViewer(SpiceViewer):
             xd = _xdisplay(viewport.get_display())
             if not xd:
                 return False
-            parent = self._embed_container(lib, xd, gwin, w, h)
+            parent = self._embed_container(lib, xd, gwin,
+                                           alloc.width, alloc.height)
             if not parent:
                 return False
             lib.XUnmapWindow(xd, self._qemu_xid)
             if not lib.XReparentWindow(xd, self._qemu_xid, parent, 0, 0):
                 return False
             self._reparented = True
+            self._hook_toplevel_focus(viewport)
 
             lib.XSelectInput(xd, self._qemu_xid, _EVENT_MASK)
             # If this process dies, X moves the window to the nearest
@@ -575,10 +960,8 @@ class GtkEmbedSpiceViewer(SpiceViewer):
                 # Lift the shim's map deferral before mapping, otherwise
                 # QEMU's own map would be swallowed again.
                 _set_unlock_atom(lib, xd, self._qemu_xid)
-                alloc = viewport.get_allocation()
                 if alloc.width > 1 and alloc.height > 1:
-                    lib.XResizeWindow(xd, self._qemu_xid,
-                                      alloc.width, alloc.height)
+                    lib.XResizeWindow(xd, self._qemu_xid, w, h)
                 lib.XMapWindow(xd, self._qemu_xid)
                 lib.XFlush(xd)
                 for _ in range(60):
@@ -589,6 +972,17 @@ class GtkEmbedSpiceViewer(SpiceViewer):
                 lib.XFlush(xd)
                 lib.XSync(xd, False)
         return True
+
+    def _hook_toplevel_focus(self, viewport):
+        if self._toplevel_focus_hooked:
+            return
+        top = viewport.get_toplevel()
+        if top is None or top is viewport:
+            return
+        # The embedded QEMU child owns X input focus; when the VMM window
+        # regains focus (alt-tab, menu close), hand it back explicitly.
+        top.connect("focus-in-event", self._on_console_focus_event)
+        self._toplevel_focus_hooked = True
 
     def _hook_viewport_resize(self, viewport):
         old = self._resize_widget
@@ -788,6 +1182,7 @@ class GtkEmbedSpiceViewer(SpiceViewer):
 
     def _cleanup(self):
         self._unreparent_gtk_window()
+        self._unregister_create_watcher()
         self._cancel_window_check()
         SpiceViewer._cleanup(self)
 

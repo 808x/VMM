@@ -19,6 +19,9 @@
     <acpi/>
     <apic/>
   </features>
+  <pm>
+    <suspend-to-mem enabled="no"/>
+  </pm>
   <cpu mode="custom" match="exact" check="none">
     <model fallback="allow">Skylake-Client-noTSX-IBRS</model>
     <topology sockets="1" dies="1" clusters="1" cores="8" threads="1"/>
@@ -59,6 +62,11 @@
       <listen type="none"/>
       <image compression="off"/>
     </graphics>
+    <interface type="user">
+      <mac address="@MAC@"/>
+      <model type="virtio"/>
+      <address type="pci" domain="0x0000" bus="0x00" slot="0x03" function="0x0"/>
+    </interface>
     <sound model="virtio" streams="2">
       <audio id="1"/>
       <address type="pci" domain="0x0000" bus="0x00" slot="0x07" function="0x0"/>
@@ -91,8 +99,6 @@
     <qemu:arg value="max-ram-below-4g=1G"/>
     <qemu:arg value="-global"/>
     <qemu:arg value="ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off"/>
-    <qemu:arg value="-global"/>
-    <qemu:arg value="ICH9-LPC.disable_s3=1"/>
     <qemu:arg value="-device"/>
     <qemu:arg value="isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc"/>
     <qemu:arg value="-smbios"/>
@@ -113,24 +119,23 @@
     <qemu:arg value="id=installer,if=none,format=raw,snapshot=on,file=@INSTALLER@"/>
     <qemu:arg value="-device"/>
     <qemu:arg value="ide-hd,bus=sata.4,drive=installer"/>
-    <qemu:arg value="-netdev"/>
-    <qemu:arg value="user,id=net0,ipv6=off"/>
-    <qemu:arg value="-device"/>
-    <qemu:arg value="virtio-net-pci,netdev=net0,id=net0,mac=@MAC@,addr=0x3"/>
-    <qemu:arg value="-vga"/>
-    <qemu:arg value="none"/>
     <qemu:arg value="-device"/>
     <qemu:arg value="reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile=@REIMS_ROM@"/>
     <qemu:arg value="-device"/>
     <qemu:arg value="qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7"/>
     <qemu:arg value="-device"/>
-    <qemu:arg value="usb-kbd,id=kbd,bus=xhci.0"/>
+    <qemu:arg value="usb-kbd,id=kbd,bus=xhci.0,profile=macos"/>
     <qemu:arg value="-device"/>
     <qemu:arg value="usb-tablet,id=tablet,bus=xhci.0"/>
+    <qemu:arg value="-device"/>
+    <qemu:arg value="usb-trackpad,id=trackpad,model=apple,bus=xhci.0"/>
     <qemu:arg value="-display"/>
     <qemu:arg value="gtk,gl=on,window-close=off,show-menubar=off,show-tabs=off"/>
     <qemu:env name="REIMS_VGPU_LOG" value="warn"/>
     <qemu:env name="REIMS_VGPU_WINDOW_CAPTURE" value="0"/>
+    <qemu:env name="VMM_TOUCH_SOURCE" value="evdev"/>
+    <qemu:env name="VMM_TOUCH_SINGLE" value="1"/>
+    <qemu:env name="VMM_APPLE_REPORT" value="type5"/>
     <qemu:env name="DISPLAY" value="@DISPLAY_VALUE@"/>
     <qemu:env name="XDG_RUNTIME_DIR" value="@RUNTIME_DIR@"/>
     <qemu:env name="PIPEWIRE_RUNTIME_DIR" value="@RUNTIME_DIR@"/>

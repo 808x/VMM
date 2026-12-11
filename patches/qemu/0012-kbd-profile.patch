@@ -1,0 +1,375 @@
+# VMM_PAGE: qemu
+# VMM_FLAG: kbdprofile
+# VMM_NAME: macOS keyboard profile
+# VMM_DESC: usb-kbd profile=macos: swap Ctrl/Cmd, PrintScreen to Cmd+Shift+3, Delete to Cmd+Backspace.
+# VMM_TICK: no
+# VMM_DEPS: -
+
+diff --git a/hw/input/hid-kbd-profile.c b/hw/input/hid-kbd-profile.c
+new file mode 100644
+index 0000000..b9fddc3
+--- /dev/null
++++ b/hw/input/hid-kbd-profile.c
+@@ -0,0 +1,187 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++
++/*
++ * Keyboard input profiles.
++ *
++ * The profile rewrites Linux keycodes before the HID keyboard queue converts
++ * them to scancodes.  "macos" swaps Control and Command, and expands the
++ * PrintScreen and Delete keys into the shortcuts macOS expects.
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/bitmap.h"
++#include "qapi/error.h"
++#include "hw/input/hid.h"
++#include "hw/input/hid-kbd-profile.h"
++#include "standard-headers/linux/input-event-codes.h"
++
++enum {
++    KBD_PROFILE_MACOS = 1,
++};
++
++typedef struct HIDKbdCombo {
++    unsigned int key;
++    bool hold;
++    int n;
++    unsigned int seq[4];
++} HIDKbdCombo;
++
++static const HIDKbdCombo macos_combos[] = {
++    /* PrintScreen: Cmd+Shift+3, one tap per press. */
++    { KEY_SYSRQ, false, 3, { KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_3 } },
++    { KEY_PRINT, false, 3, { KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_3 } },
++    /* Delete: Cmd+Backspace, held so the guest can repeat it. */
++    { KEY_DELETE, true, 2, { KEY_LEFTMETA, KEY_BACKSPACE } },
++};
++
++struct HIDKbdProfile {
++    int kind;
++    DECLARE_BITMAP(held, KEY_CNT);
++    DECLARE_BITMAP(swallowed, KEY_CNT);
++    uint8_t syn_mask[KEY_CNT];
++};
++
++static void profile_emit(HIDState *hs, HIDKbdProfile *p,
++                         unsigned int key, bool down)
++{
++    hid_keyboard_queue_key(hs, key, down);
++    if (down) {
++        set_bit(key, p->held);
++    } else {
++        clear_bit(key, p->held);
++    }
++}
++
++static void combo_press(HIDState *hs, HIDKbdProfile *p,
++                        const HIDKbdCombo *combo, unsigned int source)
++{
++    uint8_t mask = 0;
++    int i;
++
++    for (i = 0; i < combo->n; i++) {
++        unsigned int key = combo->seq[i];
++
++        if (test_bit(key, p->held)) {
++            continue;
++        }
++        profile_emit(hs, p, key, true);
++        mask |= (uint8_t)(1u << i);
++    }
++
++    if (!combo->hold) {
++        for (i = combo->n - 1; i >= 0; i--) {
++            if (mask & (1u << i)) {
++                profile_emit(hs, p, combo->seq[i], false);
++            }
++        }
++        mask = 0;
++    }
++    p->syn_mask[source] = mask;
++}
++
++static void combo_release(HIDState *hs, HIDKbdProfile *p,
++                          const HIDKbdCombo *combo, unsigned int source)
++{
++    uint8_t mask = p->syn_mask[source];
++    int i;
++
++    for (i = combo->n - 1; i >= 0; i--) {
++        if (mask & (1u << i)) {
++            profile_emit(hs, p, combo->seq[i], false);
++        }
++    }
++    p->syn_mask[source] = 0;
++}
++
++static bool macos_event(HIDState *hs, HIDKbdProfile *p,
++                        unsigned int lnx, bool down)
++{
++    const HIDKbdCombo *combo = NULL;
++    int i;
++
++    switch (lnx) {
++    case KEY_LEFTCTRL:
++        profile_emit(hs, p, KEY_LEFTMETA, down);
++        return true;
++    case KEY_RIGHTCTRL:
++        profile_emit(hs, p, KEY_RIGHTMETA, down);
++        return true;
++    case KEY_LEFTMETA:
++        profile_emit(hs, p, KEY_LEFTCTRL, down);
++        return true;
++    case KEY_RIGHTMETA:
++        profile_emit(hs, p, KEY_RIGHTCTRL, down);
++        return true;
++    default:
++        break;
++    }
++
++    for (i = 0; i < ARRAY_SIZE(macos_combos); i++) {
++        if (macos_combos[i].key == lnx) {
++            combo = &macos_combos[i];
++            break;
++        }
++    }
++
++    if (combo) {
++        if (down) {
++            if (!test_bit(lnx, p->swallowed)) {
++                set_bit(lnx, p->swallowed);
++                combo_press(hs, p, combo, lnx);
++            }
++        } else if (test_bit(lnx, p->swallowed)) {
++            clear_bit(lnx, p->swallowed);
++            combo_release(hs, p, combo, lnx);
++        }
++        return true;
++    }
++
++    if (down) {
++        set_bit(lnx, p->held);
++    } else {
++        clear_bit(lnx, p->held);
++    }
++    return false;
++}
++
++HIDKbdProfile *hid_kbd_profile_new(const char *name, Error **errp)
++{
++    HIDKbdProfile *p;
++
++    if (g_strcmp0(name, "macos") != 0) {
++        error_setg(errp, "Unsupported keyboard profile '%s'", name ?: "");
++        return NULL;
++    }
++
++    p = g_new0(HIDKbdProfile, 1);
++    p->kind = KBD_PROFILE_MACOS;
++    return p;
++}
++
++void hid_kbd_profile_free(HIDKbdProfile *p)
++{
++    g_free(p);
++}
++
++void hid_kbd_profile_reset(HIDKbdProfile *p)
++{
++    if (!p) {
++        return;
++    }
++    bitmap_zero(p->held, KEY_CNT);
++    bitmap_zero(p->swallowed, KEY_CNT);
++    memset(p->syn_mask, 0, sizeof(p->syn_mask));
++}
++
++bool hid_kbd_profile_event(HIDState *hs, unsigned int lnx, bool down)
++{
++    HIDKbdProfile *p = hs->kbd_profile;
++
++    if (!p) {
++        return false;
++    }
++    if (p->kind == KBD_PROFILE_MACOS) {
++        return macos_event(hs, p, lnx, down);
++    }
++    return false;
++}
+diff --git a/hw/input/hid.c b/hw/input/hid.c
+index e66b458..b94dacd 100644
+--- a/hw/input/hid.c
++++ b/hw/input/hid.c
+@@ -24,6 +24,7 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include "hw/input/hid-kbd-profile.h"
+ #include "ui/console.h"
+ #include "ui/input.h"
+ #include "qemu/timer.h"
+@@ -225,6 +226,22 @@ static void hid_pointer_sync(DeviceState *dev)
+     }
+ }
+ 
++void hid_keyboard_queue_key(HIDState *hs, unsigned int lnx, bool down)
++{
++    int scancodes[3], i, count;
++    int slot;
++
++    count = qemu_input_linux_to_scancode(lnx, down, scancodes);
++    if (hs->n + count > QUEUE_LENGTH) {
++        trace_hid_kbd_queue_full();
++        return;
++    }
++    for (i = 0; i < count; i++) {
++        slot = (hs->head + hs->n) & QUEUE_MASK; hs->n++;
++        hs->kbd.keycodes[slot] = scancodes[i];
++    }
++}
++
+ static void hid_keyboard_event(DeviceState *dev, QemuConsole *src,
+                                QemuInputEvent *evt)
+ {
+@@ -232,6 +249,12 @@ static void hid_keyboard_event(DeviceState *dev, QemuConsole *src,
+     int scancodes[3], i, count;
+     int slot;
+ 
++    if (hs->kbd_profile &&
++        hid_kbd_profile_event(hs, evt->key.key, evt->key.down)) {
++        hs->event(hs);
++        return;
++    }
++
+     count = qemu_input_linux_to_scancode(evt->key.key, evt->key.down,
+                                          scancodes);
+     if (hs->n + count > QUEUE_LENGTH) {
+diff --git a/hw/input/meson.build b/hw/input/meson.build
+index 89fc110..7b66aa0 100644
+--- a/hw/input/meson.build
++++ b/hw/input/meson.build
+@@ -10,3 +10,5 @@ system_ss.add(when: 'CONFIG_VIRTIO_INPUT', if_true: files('virtio-input-hid.c'))
+ system_ss.add(when: 'CONFIG_VIRTIO_INPUT_HOST', if_true: files('virtio-input-host.c'))
+ 
+ system_ss.add(when: 'CONFIG_LASIPS2', if_true: files('lasips2.c'))
++
++system_ss.add(files('hid-kbd-profile.c'))
+diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
+index 0131fc9..82b8f70 100644
+--- a/hw/usb/dev-hid.c
++++ b/hw/usb/dev-hid.c
+@@ -24,6 +24,7 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include "hw/input/hid-kbd-profile.h"
+ #include "ui/console.h"
+ #include "hw/usb/usb.h"
+ #include "migration/vmstate.h"
+@@ -42,6 +43,7 @@ struct USBHIDState {
+     USBDevice dev;
+     USBEndpoint *intr;
+     HIDState hid;
++    char *profile;
+     uint32_t usb_version;
+     char *display;
+     uint32_t head;
+@@ -874,7 +876,33 @@ static void usb_mouse_realize(USBDevice *dev, Error **errp)
+ 
+ static void usb_keyboard_realize(USBDevice *dev, Error **errp)
+ {
++    USBHIDState *us = USB_HID(dev);
++
+     usb_hid_initfn(dev, HID_KEYBOARD, &desc_keyboard, &desc_keyboard2, errp);
++    if (!us->hid.s || !us->profile) {
++        return;
++    }
++    us->hid.kbd_profile = hid_kbd_profile_new(us->profile, errp);
++    if (!us->hid.kbd_profile) {
++        hid_free(&us->hid);
++    }
++}
++
++static void usb_keyboard_handle_reset(USBDevice *dev)
++{
++    USBHIDState *us = USB_HID(dev);
++
++    usb_hid_handle_reset(dev);
++    hid_kbd_profile_reset(us->hid.kbd_profile);
++}
++
++static void usb_keyboard_unrealize(USBDevice *dev)
++{
++    USBHIDState *us = USB_HID(dev);
++
++    hid_kbd_profile_free(us->hid.kbd_profile);
++    us->hid.kbd_profile = NULL;
++    usb_hid_unrealize(dev);
+ }
+ 
+ static int usb_ptr_post_load(void *opaque, int version_id)
+@@ -1005,6 +1033,7 @@ static const TypeInfo usb_mouse_info = {
+ static const Property usb_keyboard_properties[] = {
+         DEFINE_PROP_UINT32("usb_version", USBHIDState, usb_version, 2),
+         DEFINE_PROP_STRING("display", USBHIDState, display),
++        DEFINE_PROP_STRING("profile", USBHIDState, profile),
+ };
+ 
+ static void usb_keyboard_class_initfn(ObjectClass *klass, const void *data)
+@@ -1013,6 +1042,8 @@ static void usb_keyboard_class_initfn(ObjectClass *klass, const void *data)
+     USBDeviceClass *uc = USB_DEVICE_CLASS(klass);
+ 
+     uc->realize        = usb_keyboard_realize;
++    uc->handle_reset   = usb_keyboard_handle_reset;
++    uc->unrealize      = usb_keyboard_unrealize;
+     uc->product_desc   = "QEMU USB Keyboard";
+     dc->vmsd = &vmstate_usb_kbd;
+     device_class_set_props(dc, usb_keyboard_properties);
+diff --git a/include/hw/input/hid-kbd-profile.h b/include/hw/input/hid-kbd-profile.h
+new file mode 100644
+index 0000000..c88a48a
+--- /dev/null
++++ b/include/hw/input/hid-kbd-profile.h
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++
++#ifndef QEMU_HID_KBD_PROFILE_H
++#define QEMU_HID_KBD_PROFILE_H
++
++#include "qapi/error.h"
++#include "hw/input/hid.h"
++
++typedef struct HIDKbdProfile HIDKbdProfile;
++
++HIDKbdProfile *hid_kbd_profile_new(const char *name, Error **errp);
++void hid_kbd_profile_free(HIDKbdProfile *profile);
++void hid_kbd_profile_reset(HIDKbdProfile *profile);
++bool hid_kbd_profile_event(HIDState *hs, unsigned int lnx, bool down);
++
++#endif
+diff --git a/include/hw/input/hid.h b/include/hw/input/hid.h
+index fdd80bb..cce6054 100644
+--- a/include/hw/input/hid.h
++++ b/include/hw/input/hid.h
+@@ -20,6 +20,7 @@ typedef struct HIDPointerEvent {
+ #define QUEUE_INCR(v)   ((v)++, (v) &= QUEUE_MASK)
+ 
+ typedef struct HIDState HIDState;
++typedef struct HIDKbdProfile HIDKbdProfile;
+ typedef void (*HIDEventFunc)(HIDState *s);
+ 
+ typedef struct HIDMouseState {
+@@ -50,9 +51,11 @@ struct HIDState {
+     QEMUTimer *idle_timer;
+     HIDEventFunc event;
+     QemuInputHandlerState *s;
++    HIDKbdProfile *kbd_profile;
+ };
+ 
+ void hid_init(HIDState *hs, int kind, HIDEventFunc event);
++void hid_keyboard_queue_key(HIDState *hs, unsigned int lnx, bool down);
+ void hid_reset(HIDState *hs);
+ void hid_free(HIDState *hs);
+ 

@@ -1,0 +1,114 @@
+# VMM_PAGE: virt-manager
+# VMM_FLAG: macos-keys
+# VMM_NAME: macOS keyboard profile menu
+# VMM_DESC: usb-kbd profile=macos Send Keys menu and shutdown/restart key actions.
+# VMM_DEPS: -
+# VMM_TICK: no
+# VMM_INSTALL: modules/macos_keys.py:virtManager
+
+diff --git a/virtManager/details/console.py b/virtManager/details/console.py
+--- a/virtManager/details/console.py
++++ b/virtManager/details/console.py
+@@ -110,16 +110,27 @@
+         return self._ebox
+ 
+ 
+-def build_keycombo_menu(on_send_key_fn):
++def build_keycombo_menu(on_send_key_fn, vm=None):
+     menu = Gtk.Menu()
+ 
+-    def make_item(accel, combo):
+-        name = Gtk.accelerator_get_label(*Gtk.accelerator_parse(accel))
+-        item = Gtk.MenuItem(name)
++    def make_item(accel, combo, label=None):
++        if label is None:
++            label = Gtk.accelerator_get_label(*Gtk.accelerator_parse(accel))
++        item = Gtk.MenuItem(label)
+         item.connect("activate", on_send_key_fn, combo)
+ 
+         menu.add(item)
+ 
++    from .. import macos_keys
++    if vm is not None and macos_keys.is_macos(vm):
++        for label, combo in macos_keys.MENU_ITEMS:
++            if label is None:
++                menu.add(Gtk.SeparatorMenuItem())
++            else:
++                make_item(None, combo, label)
++        menu.show_all()
++        return menu
++
+     make_item("<Control><Alt>BackSpace", ["Control_L", "Alt_L", "BackSpace"])
+     make_item("<Control><Alt>Delete", ["Control_L", "Alt_L", "Delete"])
+     make_item("<Control><Alt><Shift>Escape", ["Control_L", "Alt_L", "Shift_L", "Escape"])
+@@ -136,16 +147,17 @@
+ 
+ 
+ class vmmOverlayToolbar:
+-    def __init__(self, on_leave_fn, on_send_key_fn):
++    def __init__(self, on_leave_fn, on_send_key_fn, vm=None):
+         self._send_key_button = None
+         self._keycombo_menu = None
+         self._toolbar = None
++        self._vm = vm
+ 
+         self.timed_revealer = None
+         self._init_ui(on_leave_fn, on_send_key_fn)
+ 
+     def _init_ui(self, on_leave_fn, on_send_key_fn):
+-        self._keycombo_menu = build_keycombo_menu(on_send_key_fn)
++        self._keycombo_menu = build_keycombo_menu(on_send_key_fn, self._vm)
+ 
+         self._toolbar = Gtk.Toolbar()
+         self._toolbar.set_show_arrow(False)
+@@ -395,10 +407,11 @@
+         self._in_fullscreen = False
+ 
+         # Fullscreen toolbar
+-        self._keycombo_menu = build_keycombo_menu(self._do_send_key)
++        self._keycombo_menu = build_keycombo_menu(self._do_send_key, vm)
+ 
+         self._overlay_toolbar_fullscreen = vmmOverlayToolbar(
+-            on_leave_fn=self._leave_fullscreen, on_send_key_fn=self._do_send_key
++            on_leave_fn=self._leave_fullscreen, on_send_key_fn=self._do_send_key,
++            vm=vm
+         )
+         self.widget("console-overlay").add_overlay(
+             self._overlay_toolbar_fullscreen.timed_revealer.get_overlay_widget()
+@@ -486,6 +499,9 @@
+         ignore = src
+ 
+         if keys is not None:
++            from .. import macos_keys
++            if macos_keys.is_macos(self.vm) and macos_keys.send(self.vm, keys):
++                return
+             self._viewer.console_send_keys(keys)
+ 
+     ###########################
+diff --git a/virtManager/vmmenu.py b/virtManager/vmmenu.py
+--- a/virtManager/vmmenu.py
++++ b/virtManager/vmmenu.py
+@@ -479,6 +479,11 @@
+         ):
+             return
+ 
++        from . import macos_keys
++        if macos_keys.is_macos(vm):
++            if macos_keys.send(vm, ["Control_L", "Alt_L", "Meta_L", "Power"]):
++                return
++
+         log.debug("Shutting down vm '%s'", vm.get_name())
+         vmmAsyncJob.simple_async_noshow(vm.shutdown, [], src, _("Error shutting down domain"))
+ 
+@@ -491,6 +496,11 @@
+         ):
+             return
+ 
++        from . import macos_keys
++        if macos_keys.is_macos(vm):
++            if macos_keys.send(vm, ["Control_L", "Meta_L", "Power"]):
++                return
++
+         log.debug("Rebooting vm '%s'", vm.get_name())
+         vmmAsyncJob.simple_async_noshow(vm.reboot, [], src, _("Error rebooting domain"))
+ 

@@ -1,0 +1,99 @@
+# VMM_PAGE: qemu
+# VMM_FLAG: gtk-cursor
+# VMM_NAME: Guest hardware cursor on the direct presenter
+# VMM_DESC: Keep the guest's own hardware cursor image visible over direct dmabuf/WSI scanouts and while the pointer is grabbed.
+# VMM_TICK: no
+# VMM_DEPS: -
+
+
+--- a/ui/gtk.c
++++ b/ui/gtk.c
+@@ -253,7 +253,13 @@
+     }
+ 
+     window = gtk_widget_get_window(GTK_WIDGET(vc->gfx.drawing_area));
+-    if (s->full_screen || qemu_input_is_absolute(vc->gfx.dcl.con) || s->ptr_owner == vc) {
++    /* The guest's own hardware cursor image wins: the display paths that
++     * present the scanout directly have no cursor plane, and a grabbed
++     * pointer would otherwise show neither the guest's nor the host's. */
++    if (vc->gfx.guest_cursor) {
++        gdk_window_set_cursor(window, vc->gfx.guest_cursor);
++    } else if (s->full_screen || qemu_input_is_absolute(vc->gfx.dcl.con) ||
++               s->ptr_owner == vc) {
+         gdk_window_set_cursor(window, s->null_cursor);
+     } else {
+         gdk_window_set_cursor(window, NULL);
+@@ -504,8 +510,15 @@
+     GdkDisplay *dpy;
+     gint x_root, y_root;
+ 
+-    if (!gtk_widget_get_realized(vc->gfx.drawing_area) ||
+-        qemu_input_is_absolute(dcl->con)) {
++    if (!gtk_widget_get_realized(vc->gfx.drawing_area)) {
++        return;
++    }
++
++    if (vc->gfx.guest_cursor) {
++        gd_update_cursor(vc);
++    }
++
++    if (qemu_input_is_absolute(dcl->con)) {
+         return;
+     }
+ 
+@@ -537,7 +550,8 @@
+     cursor = gdk_cursor_new_from_pixbuf
+         (gtk_widget_get_display(vc->gfx.drawing_area),
+          pixbuf, c->hot_x, c->hot_y);
+-    gdk_window_set_cursor(gtk_widget_get_window(vc->gfx.drawing_area), cursor);
++    g_set_object(&vc->gfx.guest_cursor, cursor);
++    gd_update_cursor(vc);
+     g_object_unref(pixbuf);
+     g_object_unref(cursor);
+ }
+@@ -1639,6 +1653,7 @@
+ #if defined(CONFIG_OPENGL)
+     if (vc->type == GD_VC_GFX) {
+         gd_gl_release_resources(vc);
++        g_clear_object(&vc->gfx.guest_cursor);
+ 
+         if (vc->gfx.esurface) {
+             eglDestroySurface(qemu_egl_display, vc->gfx.esurface);
+@@ -1882,7 +1897,9 @@
+     }
+     if (ptr) {
+         caps |= GDK_SEAT_CAPABILITY_ALL_POINTING;
+-        cursor = vc->s->null_cursor;
++        /* Keep no grab cursor: the window's guest cursor image from
++         * gd_update_cursor stays visible and follows image changes. */
++        cursor = NULL;
+     }
+ 
+     if (caps) {
+@@ -1941,6 +1958,7 @@
+     gdk_device_get_position(gd_get_pointer(display),
+                             NULL, &vc->s->grab_x_root, &vc->s->grab_y_root);
+     vc->s->ptr_owner = vc;
++    gd_update_cursor(vc);
+     gd_update_caption(vc->s);
+     trace_gd_grab(vc->label, "ptr", reason);
+ }
+@@ -1957,6 +1975,7 @@
+ 
+     display = gtk_widget_get_display(vc->gfx.drawing_area);
+     gd_grab_update(vc, vc->s->kbd_owner == vc, false);
++    gd_update_cursor(vc);
+     gdk_device_warp(gd_get_pointer(display),
+                     gtk_widget_get_screen(vc->gfx.drawing_area),
+                     vc->s->grab_x_root, vc->s->grab_y_root);
+--- a/include/ui/gtk.h
++++ b/include/ui/gtk.h
+@@ -56,6 +56,8 @@
+     bool dxvk_is_vmvga;
+     uint64_t dxvk_xid;
+     Display *dxvk_display;
++    /* The guest's hardware cursor image, where the guest defines one. */
++    GdkCursor *guest_cursor;
+ #if defined(CONFIG_OPENGL)
+     QemuGLShader *gls;
+     EGLContext ectx;

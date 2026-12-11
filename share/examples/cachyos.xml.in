@@ -153,7 +153,7 @@
     </channel>
     <input type='keyboard' bus='virtio'>
     </input>
-    <input type='tablet' bus='virtio'>
+    <input type='tablet' bus='usb'>
     </input>
     <graphics type='spice'>
       <listen type='none'/>
@@ -188,15 +188,9 @@
     <qemu:arg value='-device'/>
     <qemu:arg value='intel-iommu,intremap=on,caching-mode=on,aw-bits=39'/>
     <qemu:arg value='-device'/>
-    <qemu:arg value='virtio-multitouch-pci,multifunction=on,addr=0xa'/>
-    <qemu:arg value='-device'/>
-    <qemu:arg value='virtio-keyboard-pci,addr=0xa.0x1'/>
-    <qemu:arg value='-device'/>
-    <qemu:arg value='virtio-tablet-pci,addr=0xa.0x2'/>
-    <qemu:arg value='-device'/>
     <qemu:arg value='qemu-xhci,p2=15,p3=15,id=xhci2,bus=pcie.0,addr=0x1a'/>
     <qemu:arg value='-device'/>
-    <qemu:arg value='usb-trackpad,model=ptp,bus=xhci2.0,port=1'/>
+    <qemu:arg value='usb-tablet,trackpad=ptp,bus=xhci2.0,port=1'/>
     <qemu:arg value='-global'/>
     <qemu:arg value='virtio-vga-gl.venus=on'/>
     <qemu:arg value='-global'/>

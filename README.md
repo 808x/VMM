@@ -241,3 +241,27 @@ VMM is free software under the [GNU GPL v2 or later](LICENSE). Third-party compo
 The Windows screenshot also shows [808x/portable-apps](https://github.com/808x/portable-apps), a separate project for self-contained app packages and sandbox integration.
 
 VMM is an independent project and is not affiliated with QEMU, virt-manager, Red Hat or the dxvk authors.
+
+## Notices
+
+This project contains original host-side emulation code for QEMU.
+
+The Apple trackpad report layouts used here were derived from public,
+independently developed Linux kernel drivers:
+
+- `drivers/hid/hid-magicmouse.c` (GPL-2.0)
+- `drivers/input/mouse/bcm5974.c` (GPL-2.0)
+- `drivers/input/keyboard/applespi.c` (GPL-2.0)
+- Asahi Linux kernel trackpad transport (`applespi` HID, bcm5974-family
+  finger records) (GPL-2.0)
+- VoodooInput simulator device (GPL-2.0, acidanthera)
+
+Those drivers are used as protocol references. The QEMU implementation is
+original host-side code; it is not copied from Apple's binaries or from the
+Linux drivers.
+
+No Apple binary, kernel extension, dyld shared cache, ROM, or macOS image is
+included in this repository or its releases. Local analysis artifacts are
+kept outside the repository.
+
+This notice is informational, not legal advice.

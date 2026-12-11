@@ -26,8 +26,12 @@ export PATH="$PREFIX/qemu/bin:$PREFIX/qemu/libexec${PATH:+:$PATH}"
 export LD_LIBRARY_PATH="$PREFIX/lib:$PREFIX/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 [ -x "$PREFIX/libexec/virgl_render_server" ] &&
     export RENDER_SERVER_EXEC_PATH="$PREFIX/libexec/virgl_render_server"
-[ -f "$PREFIX/libexec/qemu-embed-shim.so" ] &&
+# The external shim is the fallback; the X create watcher in virt-manager
+# is the primary path.  VMM_EMBED_SHIM=0 tests the watcher alone.
+if [ "${VMM_EMBED_SHIM:-1}" = 1 ] &&
+   [ -f "$PREFIX/libexec/qemu-embed-shim.so" ]; then
     export LD_PRELOAD="$PREFIX/libexec/qemu-embed-shim.so${LD_PRELOAD:+:$LD_PRELOAD}"
+fi
 
 if [ -z "${VK_DRIVER_FILES:-}" ]; then
     for f in /usr/share/vulkan/icd.d/*.json; do
@@ -46,7 +50,125 @@ export XAUTHORITY="${XAUTHORITY:-/home/$owner/.Xauthority}"
 export GDK_BACKEND=x11
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
-export VIRTMGR_HIDE_WINDOW=1
+[ "${VMM_EMBED_SHIM:-1}" = 1 ] && export VIRTMGR_HIDE_WINDOW=1
+
+# ---- host touchpad -> guest PTP bridge --------------------------------
+# GDK gesture synthesis is the default: the host recognizes swipe/pinch and
+# QEMU expands it into contacts for the paravirtual trackpad.  The raw evdev
+# helper is opt-in with VMM_TOUCH_SOURCE=evdev (or VMM_TOUCH_HELPER=1).
+have_trackpad=0
+guest_name=""
+qmp_path=""
+prev=""
+for a in "$@"; do
+    case "$a" in
+        *usb-trackpad*|*usb-tablet*trackpad=ptp*|*usb-tablet*trackpad=apple*|\
+        usb-tablet.trackpad=ptp|usb-tablet.trackpad=apple)
+            have_trackpad=1 ;;
+    esac
+    if [ "$prev" = "-name" ]; then
+        case "$a" in guest=*) guest_name=${a#guest=}; guest_name=${guest_name%%,*} ;; esac
+    fi
+    if [ "$prev" = "-qmp" ]; then
+        case "$a" in
+            unix:*) qmp_tmp=${a#unix:}; qmp_path=${qmp_tmp%%,*} ;;
+        esac
+    fi
+    prev=$a
+done
+
+# Pick a host pad with absolute MT contact axes; prefer a named touchpad.
+find_touchpad() {
+    local d hex val name fallback=""
+    for d in /sys/class/input/event*/device; do
+        [ -r "$d/capabilities/abs" ] || continue
+        hex=$(tr -d ' \n' <"$d/capabilities/abs" 2>/dev/null) || continue
+        [ -n "$hex" ] || continue
+        val=$((16#$hex)) 2>/dev/null || continue
+        (( (val >> 47) & 1 )) || continue       # ABS_MT_SLOT
+        (( (val >> 53) & 1 )) || continue       # ABS_MT_POSITION_X
+        name=$(cat "$d/name" 2>/dev/null || true)
+        case "$name" in
+            *[Tt]ouch[Pp]ad*|*[Tt]rack[Pp]ad*)
+                printf '/dev/input/%s\n' "$(basename "$(dirname "$d")")"
+                return 0 ;;
+        esac
+        [ -n "$fallback" ] || fallback="/dev/input/$(basename "$(dirname "$d")")"
+    done
+    [ -n "$fallback" ] && printf '%s\n' "$fallback"
+}
+
+# The device model gained evdev= in this tree; skip it on older binaries.
+qemu_has_evdev() {
+    "$QEMU" -device usb-trackpad,help 2>/dev/null | grep -q 'evdev=<str>'
+}
+
+if [ -n "${VMM_TOUCH_SOURCE:-}" ]; then
+    touch_source=$VMM_TOUCH_SOURCE
+else
+    case "${VMM_TOUCH_HELPER:-}" in
+        0) touch_source=gdk ;;
+        *) touch_source=evdev ;;
+    esac
+fi
+
+# Native QEMU evdev feeds real contacts; the helper is the fallback.
+native_evdev=0
+touch_grab=0
+case "${VMM_TOUCH_GRAB:-0}" in
+    1|on|always) touch_grab=1 ;;
+esac
+touch_device="${VMM_TOUCH_DEVICE:-}"
+if [ "$have_trackpad" = 1 ] && [ "$touch_source" = evdev ]; then
+    [ -n "$touch_device" ] || touch_device=$(find_touchpad || true)
+    if [ -n "$touch_device" ] && [ -r "$touch_device" ] && qemu_has_evdev; then
+        native_evdev=1
+    fi
+fi
+
+if [ "$have_trackpad" = 1 ]; then
+    echo "vmm-qemu: touch source=$touch_source native=$native_evdev device=${touch_device:-none}" >&2
+fi
+
+if [ "$native_evdev" = 1 ]; then
+    args=()
+    for a in "$@"; do
+        case "$a" in
+            *usb-trackpad*|*usb-tablet,trackpad=ptp*|*usb-tablet,trackpad=apple*)
+                case "$a" in
+                    *evdev=*) ;;
+                    *) a="$a,evdev=$touch_device" ;;
+                esac
+                case "$a" in
+                    *grab=*) ;;
+                    *)
+                        if [ "$touch_grab" = 1 ]; then
+                            a="$a,grab=on"
+                        else
+                            a="$a,grab=off"
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+        args+=("$a")
+    done
+    set -- "${args[@]}"
+    export VMM_GTK_GESTURES=0
+fi
+
+if [ "$have_trackpad" = 1 ] && [ "$touch_source" = evdev ] &&
+   [ "$native_evdev" = 0 ] && [ -x "$PREFIX/bin/vmm-touch-helper.py" ]; then
+    if [ -z "$qmp_path" ]; then
+        qmp_path="$PREFIX/state/vmm-touch-qmp-${guest_name:-vm}.sock"
+        rm -f "$qmp_path"
+        set -- "$@" -qmp "unix:$qmp_path,server,nowait"
+    fi
+    export VMM_GTK_GESTURES=0
+    VMM_TOUCH_WINDOW="$guest_name" \
+        setsid "$PREFIX/bin/vmm-touch-helper.py" --qmp "$qmp_path" \
+        >>"$PREFIX/state/vmm-touch-${guest_name:-vm}.log" 2>&1 </dev/null &
+fi
 
 if [ -d "$PREFIX/qemu/share/qemu" ]; then
     exec "$QEMU" "$@" -L "$PREFIX/qemu/share/qemu"

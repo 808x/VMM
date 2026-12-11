@@ -1,0 +1,826 @@
+# VMM_PAGE: qemu
+# VMM_FLAG: gtk-gestures
+# VMM_NAME: GTK touchpad gestures to multi-touch
+# VMM_DESC: Translate GDK touchpad swipe/pinch gestures into synthetic multi-touch contacts for the USB trackpad.
+# VMM_TICK: no
+# VMM_DEPS: -
+
+
+diff --git a/include/ui/gtk-touch.h b/include/ui/gtk-touch.h
+new file mode 100644
+index 0000000..1bfc454
+--- /dev/null
++++ b/include/ui/gtk-touch.h
+@@ -0,0 +1,15 @@
++#ifndef QEMU_UI_GTK_TOUCH_H
++#define QEMU_UI_GTK_TOUCH_H
++
++#include <gtk/gtk.h>
++#include "ui/gtk.h"
++
++gboolean gd_touch_event(GtkWidget *widget, GdkEventTouch *touch,
++                        gpointer opaque);
++void gd_touchpad_gesture(VirtualConsole *vc, GdkEvent *event);
++void gd_touch_reset(void);
++void gd_touch_end_all(VirtualConsole *vc);
++void gd_touch_release_drop(VirtualConsole *vc);
++void gd_touch_console_size(VirtualConsole *vc, int *w, int *h);
++
++#endif
+diff --git a/ui/gtk-touch.c b/ui/gtk-touch.c
+new file mode 100644
+index 0000000..f335b9f
+--- /dev/null
++++ b/ui/gtk-touch.c
+@@ -0,0 +1,493 @@
++/*
++ * GTK touch and aggregated touchpad-gesture input.
++ *
++ * The real touchscreen path and the host-recognized GDK swipe/pinch
++ * synthesis live here so ui/gtk.c keeps only the event hooks.
++ */
++
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "qemu/error-report.h"
++#include "ui/console.h"
++#include "ui/input.h"
++#include "ui/gtk.h"
++#include "ui/gtk-touch.h"
++
++#include <math.h>
++
++static struct touch_slot touch_slots[INPUT_EVENT_SLOTS_MAX];
++
++/* Expand aggregated GDK swipe/pinch events into synthetic MTT contacts. */
++#define GD_TP_2PI 6.28318530717958647692
++#define GD_TP_RELEASE_MS 20
++#define GD_TP_RELEASE_STEP_MS 2
++/* A real touchpad keeps reporting the same contacts every scan while they
++ * are down; without this the guest can time the gesture out. */
++#define GD_TP_REFRESH_MS 10
++/* libinput normalises gesture deltas to 1000 dpi; the PTP descriptor
++ * declares a 4 x 2.75 inch (101.6 x 69.85 mm) virtual pad. */
++#define GD_TP_PX_PER_MM 39.37007874015748
++#define GD_TP_PAD_WIDTH_MM 101.6
++#define GD_TP_PAD_HEIGHT_MM 69.85
++
++static struct {
++    bool active;
++    bool pinch;
++    bool started;
++    bool horizontal;
++    int n;
++    double x, y;
++    double spread0;
++    double base_spread;
++    double angle;
++    guint release_source;
++    VirtualConsole *release_vc;
++    int release_next;
++    guint refresh_source;
++    VirtualConsole *refresh_vc;
++} gd_tp_gesture;
++
++gboolean gd_touch_event(GtkWidget *widget, GdkEventTouch *touch,
++                               void *opaque)
++{
++    VirtualConsole *vc = opaque;
++    Error *err = NULL;
++    uint64_t num_slot = GPOINTER_TO_UINT(touch->sequence);
++    int type = -1;
++    int w, h;
++
++    {
++        static int trace_en = -1;
++        if (trace_en < 0) {
++            trace_en = g_getenv("VMM_TOUCH_TRACE") != NULL;
++        }
++        if (trace_en) {
++            fprintf(stderr, "VMVGA-TOUCH gdk type=%d slot=%llu x=%.1f y=%.1f\n",
++                    touch->type, (unsigned long long)num_slot, touch->x,
++                    touch->y);
++        }
++    }
++
++    switch (touch->type) {
++    case GDK_TOUCH_BEGIN:
++        type = INPUT_MULTI_TOUCH_TYPE_BEGIN;
++        break;
++    case GDK_TOUCH_UPDATE:
++        type = INPUT_MULTI_TOUCH_TYPE_UPDATE;
++        break;
++    case GDK_TOUCH_END:
++    case GDK_TOUCH_CANCEL:
++        type = INPUT_MULTI_TOUCH_TYPE_END;
++        break;
++    default:
++        warn_report("gtk: unexpected touch event type");
++        return FALSE;
++    }
++
++    gd_touch_console_size(vc, &w, &h);
++    qemu_input_touch_event(vc->gfx.dcl.con, touch_slots, num_slot, w, h,
++                           touch->x, touch->y, type, &err);
++    if (err) {
++        warn_report_err(err);
++    }
++    return TRUE;
++}
++
++
++static void gd_tp_size(VirtualConsole *vc, int *w, int *h)
++{
++    gd_touch_console_size(vc, w, h);
++}
++
++static double gd_tp_clamp(double v, double lo, double hi)
++{
++    return v < lo ? lo : (v > hi ? hi : v);
++}
++
++static void gd_tp_contact(VirtualConsole *vc, int slot, double x, double y,
++                            InputMultiTouchType type)
++{
++    Error *err = NULL;
++    int w, h;
++
++    gd_tp_size(vc, &w, &h);
++    if (w <= 0 || h <= 0) {
++        return;
++    }
++    qemu_input_touch_event(vc->gfx.dcl.con, touch_slots, slot, w, h, x, y,
++                           type, &err);
++    if (err) {
++        warn_report_err(err);
++    }
++}
++
++static void gd_tp_layout(VirtualConsole *vc, double *px, double *py)
++{
++    int i, w, h;
++    double cx, cy;
++
++    gd_tp_size(vc, &w, &h);
++    if (w <= 0 || h <= 0) {
++        return;
++    }
++
++    cx = gd_tp_gesture.x;
++    cy = gd_tp_gesture.y;
++
++    if (gd_tp_gesture.pinch) {
++        double radius = gd_tp_gesture.base_spread / 2.0;
++        double max_radius = fmin(w * 0.45, h * 0.40);
++        double margin = w * 0.02;
++        double half;
++
++        radius = gd_tp_clamp(radius, w * 0.015, max_radius);
++        half = radius + margin;
++        cx = gd_tp_clamp(cx, half, w - half);
++        cy = gd_tp_clamp(cy, half, h - half);
++
++        for (i = 0; i < gd_tp_gesture.n; i++) {
++            double a = gd_tp_gesture.angle +
++                       GD_TP_2PI * i / gd_tp_gesture.n;
++            px[i] = cx + radius * cos(a);
++            py[i] = cy + radius * sin(a);
++        }
++    } else {
++        /* Space contacts like a real hand, across the direction of travel, so
++         * the contact block itself does not eat the swipe's range. */
++        double spacing = (gd_tp_gesture.horizontal ? h : w) * 0.075;
++        double half = (gd_tp_gesture.n - 1) * spacing / 2.0;
++
++        if (gd_tp_gesture.horizontal) {
++            cx = gd_tp_clamp(cx, 0, w - 1);
++            cy = gd_tp_clamp(cy, half, h - half);
++        } else {
++            cx = gd_tp_clamp(cx, half, w - half);
++            cy = gd_tp_clamp(cy, 0, h - 1);
++        }
++
++        for (i = 0; i < gd_tp_gesture.n; i++) {
++            if (gd_tp_gesture.horizontal) {
++                px[i] = cx;
++                py[i] = cy + (i - (gd_tp_gesture.n - 1) / 2.0) * spacing;
++            } else {
++                px[i] = cx + (i - (gd_tp_gesture.n - 1) / 2.0) * spacing;
++                py[i] = cy;
++            }
++        }
++    }
++
++    for (i = 0; i < gd_tp_gesture.n; i++) {
++        px[i] = gd_tp_clamp(px[i], 0, w - 1);
++        py[i] = gd_tp_clamp(py[i], 0, h - 1);
++    }
++}
++
++static gboolean gd_tp_refresh(gpointer opaque)
++{
++    VirtualConsole *vc = opaque;
++    double px[INPUT_EVENT_SLOTS_MAX], py[INPUT_EVENT_SLOTS_MAX];
++    int i;
++
++    if (!gd_tp_gesture.active || !gd_tp_gesture.started ||
++        gd_tp_gesture.refresh_vc != vc ||
++        gd_tp_gesture.release_vc != vc) {
++        gd_tp_gesture.refresh_source = 0;
++        gd_tp_gesture.refresh_vc = NULL;
++        return G_SOURCE_REMOVE;
++    }
++    gd_tp_layout(vc, px, py);
++    for (i = 0; i < gd_tp_gesture.n; i++) {
++        gd_tp_contact(vc, i, px[i], py[i], INPUT_MULTI_TOUCH_TYPE_UPDATE);
++    }
++    return G_SOURCE_CONTINUE;
++}
++
++static gboolean gd_tp_release(gpointer opaque)
++{
++    VirtualConsole *vc = opaque;
++    int slot;
++
++    gd_tp_gesture.release_source = 0;
++    if (gd_tp_gesture.release_vc != vc || !gd_tp_gesture.active) {
++        return G_SOURCE_REMOVE;
++    }
++    slot = gd_tp_gesture.release_next++;
++    {
++        double px[INPUT_EVENT_SLOTS_MAX], py[INPUT_EVENT_SLOTS_MAX];
++        gd_tp_layout(vc, px, py);
++        gd_tp_contact(vc, slot, px[slot], py[slot],
++                      INPUT_MULTI_TOUCH_TYPE_END);
++    }
++    if (g_getenv("VMM_TOUCH_TRACE")) {
++        fprintf(stderr,
++                "VMVGA-TOUCH gdk release lift slot=%d t=%" G_GINT64_FORMAT "\n",
++                slot, g_get_monotonic_time());
++    }
++    if (gd_tp_gesture.release_next >= gd_tp_gesture.n) {
++        gd_tp_gesture.active = false;
++        gd_tp_gesture.release_vc = NULL;
++        return G_SOURCE_REMOVE;
++    }
++    gd_tp_gesture.release_source =
++        g_timeout_add(GD_TP_RELEASE_STEP_MS, gd_tp_release, vc);
++    return G_SOURCE_REMOVE;
++}
++
++void gd_touch_release_drop(VirtualConsole *vc)
++{
++    int i;
++
++    if (gd_tp_gesture.release_vc != vc) {
++        return;
++    }
++    if (gd_tp_gesture.refresh_source) {
++        g_source_remove(gd_tp_gesture.refresh_source);
++        gd_tp_gesture.refresh_source = 0;
++    }
++    gd_tp_gesture.refresh_vc = NULL;
++    if (gd_tp_gesture.release_source) {
++        g_source_remove(gd_tp_gesture.release_source);
++        gd_tp_gesture.release_source = 0;
++    }
++    if (gd_tp_gesture.active && gd_tp_gesture.started) {
++        double px[INPUT_EVENT_SLOTS_MAX], py[INPUT_EVENT_SLOTS_MAX];
++
++        gd_tp_layout(vc, px, py);
++        for (i = 0; i < gd_tp_gesture.n; i++) {
++            gd_tp_contact(vc, i, px[i], py[i],
++                          INPUT_MULTI_TOUCH_TYPE_END);
++        }
++    }
++    gd_tp_gesture.active = false;
++    gd_tp_gesture.release_vc = NULL;
++    gd_tp_gesture.release_next = 0;
++}
++
++void gd_touchpad_gesture(VirtualConsole *vc, GdkEvent *event)
++{
++    bool pinch = event->type == GDK_TOUCHPAD_PINCH;
++    int phase, n, i, tw = 0, th = 0;
++    double x, y, dx, dy, scale = 1.0, angle = 0.0;
++    double px[INPUT_EVENT_SLOTS_MAX], py[INPUT_EVENT_SLOTS_MAX];
++    static int trace_en = -1;
++    static int enabled = -1;
++
++    if (trace_en < 0) {
++        trace_en = g_getenv("VMM_TOUCH_TRACE") != NULL;
++    }
++    if (enabled < 0) {
++        const char *v = g_getenv("VMM_GTK_GESTURES");
++        enabled = !(v && g_strcmp0(v, "0") == 0);
++    }
++    if (!enabled) {
++        return;
++    }
++
++    if (pinch) {
++        GdkEventTouchpadPinch *e = &event->touchpad_pinch;
++        phase = e->phase; n = e->n_fingers;
++        x = e->x; y = e->y; dx = e->dx; dy = e->dy;
++        scale = e->scale; angle = e->angle_delta;
++    } else {
++        GdkEventTouchpadSwipe *e = &event->touchpad_swipe;
++        phase = e->phase; n = e->n_fingers;
++        x = e->x; y = e->y; dx = e->dx; dy = e->dy;
++    }
++
++    if (trace_en) {
++        fprintf(stderr,
++                "VMVGA-TOUCH gdk gesture pinch=%d phase=%d n=%d "
++                "x=%.1f y=%.1f dx=%.1f dy=%.1f scale=%.2f angle=%.2f\n",
++                pinch, phase, n, x, y, dx, dy, scale, angle);
++    }
++
++    if (n < 1) {
++        n = 1;
++    } else if (n > 5) {
++        n = 5;
++    }
++
++    gd_tp_size(vc, &tw, &th);
++    if (tw <= 0 || th <= 0) {
++        return;
++    }
++
++    switch (phase) {
++    case GDK_TOUCHPAD_GESTURE_PHASE_BEGIN:
++        if (gd_tp_gesture.active && gd_tp_gesture.release_vc) {
++            gd_touch_release_drop(gd_tp_gesture.release_vc);
++        }
++        if (gd_tp_gesture.release_source) {
++            g_source_remove(gd_tp_gesture.release_source);
++            gd_tp_gesture.release_source = 0;
++        }
++        gd_tp_gesture.active = true;
++        gd_tp_gesture.pinch = pinch;
++        gd_tp_gesture.started = pinch;
++        gd_tp_gesture.n = n;
++        gd_tp_gesture.release_vc = vc;
++        gd_tp_gesture.release_source = 0;
++        gd_tp_gesture.release_next = 0;
++        if (pinch) {
++            /* Anchor pinches at the fingers; the layout clamps the pair. */
++            gd_tp_gesture.x = x;
++            gd_tp_gesture.y = y;
++            gd_tp_gesture.spread0 = fmin(tw * 0.22, th * 0.60);
++        } else {
++            /* Start swipes at the pad centre so they stay on the pad. */
++            gd_tp_gesture.x = tw / 2.0;
++            gd_tp_gesture.y = th / 2.0;
++            gd_tp_gesture.spread0 = 0.0;
++        }
++        gd_tp_gesture.base_spread = gd_tp_gesture.spread0;
++        gd_tp_gesture.angle = 0.0;
++        for (i = 0; i < INPUT_EVENT_SLOTS_MAX; i++) {
++            touch_slots[i].tracking_id = -1;
++        }
++        if (pinch) {
++            gd_tp_layout(vc, px, py);
++            for (i = 0; i < n; i++) {
++                gd_tp_contact(vc, i, px[i], py[i],
++                              INPUT_MULTI_TOUCH_TYPE_BEGIN);
++            }
++            if (gd_tp_gesture.refresh_source) {
++                g_source_remove(gd_tp_gesture.refresh_source);
++            }
++            gd_tp_gesture.refresh_vc = vc;
++            gd_tp_gesture.refresh_source =
++                g_timeout_add(GD_TP_REFRESH_MS, gd_tp_refresh, vc);
++            if (trace_en) {
++                fprintf(stderr,
++                        "VMVGA-TOUCH gdk layout begin pinch=%d n=%d "
++                        "spread=%.1f center=(%.1f,%.1f) "
++                        "first=(%.1f,%.1f) last=(%.1f,%.1f)\n",
++                        gd_tp_gesture.pinch, gd_tp_gesture.n,
++                        gd_tp_gesture.base_spread, gd_tp_gesture.x,
++                        gd_tp_gesture.y, px[0], py[0],
++                        px[n - 1], py[n - 1]);
++            }
++        }
++        break;
++    case GDK_TOUCHPAD_GESTURE_PHASE_UPDATE:
++        if (!gd_tp_gesture.active) {
++            break;
++        }
++        if (gd_tp_gesture.pinch) {
++            gd_tp_gesture.x += dx;
++            gd_tp_gesture.y += dy;
++            gd_tp_gesture.base_spread = gd_tp_gesture.spread0 * scale;
++            gd_tp_gesture.angle += angle;
++        } else if (!gd_tp_gesture.started) {
++            if (dx == 0 && dy == 0) {
++                break;
++            }
++            /* Start swipes at the edge opposite the motion so the contacts
++             * have the whole display to travel; the centre start hits the
++             * clamp halfway through a slow push. */
++            gd_tp_gesture.x = dx < 0 ? tw - 1 : (dx > 0 ? 0 : tw / 2.0);
++            gd_tp_gesture.y = dy < 0 ? th - 1 : (dy > 0 ? 0 : th / 2.0);
++            gd_tp_gesture.horizontal = fabs(dx) > fabs(dy);
++            gd_tp_gesture.started = true;
++            gd_tp_layout(vc, px, py);
++            for (i = 0; i < gd_tp_gesture.n; i++) {
++                gd_tp_contact(vc, i, px[i], py[i],
++                              INPUT_MULTI_TOUCH_TYPE_BEGIN);
++            }
++            if (gd_tp_gesture.refresh_source) {
++                g_source_remove(gd_tp_gesture.refresh_source);
++            }
++            gd_tp_gesture.refresh_vc = vc;
++            gd_tp_gesture.refresh_source =
++                g_timeout_add(GD_TP_REFRESH_MS, gd_tp_refresh, vc);
++            break;
++        } else {
++            double gx = tw / (GD_TP_PX_PER_MM * GD_TP_PAD_WIDTH_MM);
++            double gy = th / (GD_TP_PX_PER_MM * GD_TP_PAD_HEIGHT_MM);
++
++            gd_tp_gesture.x += dx * gx;
++            gd_tp_gesture.y += dy * gy;
++        }
++        gd_tp_layout(vc, px, py);
++        for (i = 0; i < gd_tp_gesture.n; i++) {
++            gd_tp_contact(vc, i, px[i], py[i],
++                          INPUT_MULTI_TOUCH_TYPE_UPDATE);
++        }
++        break;
++    case GDK_TOUCHPAD_GESTURE_PHASE_END:
++    case GDK_TOUCHPAD_GESTURE_PHASE_CANCEL:
++        if (!gd_tp_gesture.active) {
++            break;
++        }
++        if (!gd_tp_gesture.started) {
++            gd_tp_gesture.active = false;
++            gd_tp_gesture.release_vc = NULL;
++            gd_tp_gesture.release_next = 0;
++            break;
++        }
++        if (trace_en) {
++            gd_tp_layout(vc, px, py);
++            fprintf(stderr,
++                    "VMVGA-TOUCH gdk layout end pinch=%d n=%d spread=%.1f "
++                    "center=(%.1f,%.1f) first=(%.1f,%.1f) last=(%.1f,%.1f)\n",
++                    gd_tp_gesture.pinch, gd_tp_gesture.n,
++                    gd_tp_gesture.base_spread, gd_tp_gesture.x,
++                    gd_tp_gesture.y, px[0], py[0],
++                    px[gd_tp_gesture.n - 1], py[gd_tp_gesture.n - 1]);
++        }
++        if (gd_tp_gesture.refresh_source) {
++            g_source_remove(gd_tp_gesture.refresh_source);
++            gd_tp_gesture.refresh_source = 0;
++        }
++        gd_tp_gesture.refresh_vc = NULL;
++        if (gd_tp_gesture.release_source) {
++            break;
++        }
++        gd_tp_layout(vc, px, py);
++        for (i = 0; i < gd_tp_gesture.n; i++) {
++            gd_tp_contact(vc, i, px[i], py[i],
++                          INPUT_MULTI_TOUCH_TYPE_UPDATE);
++        }
++        if (trace_en) {
++            fprintf(stderr,
++                    "VMVGA-TOUCH gdk release schedule t=%" G_GINT64_FORMAT "\n",
++                    g_get_monotonic_time());
++        }
++        gd_tp_gesture.release_vc = vc;
++        gd_tp_gesture.release_next = 0;
++        gd_tp_gesture.release_source =
++            g_timeout_add(GD_TP_RELEASE_MS, gd_tp_release, vc);
++        break;
++    default:
++        break;
++    }
++}
++
++
++void gd_touch_reset(void)
++{
++    int i;
++
++    for (i = 0; i < INPUT_EVENT_SLOTS_MAX; i++) {
++        touch_slots[i].tracking_id = -1;
++    }
++}
++
++void gd_touch_end_all(VirtualConsole *vc)
++{
++    Error *err = NULL;
++    int i, w, h;
++
++    gd_touch_console_size(vc, &w, &h);
++    for (i = 0; i < INPUT_EVENT_SLOTS_MAX; i++) {
++        if (touch_slots[i].tracking_id == -1) {
++            continue;
++        }
++        qemu_input_touch_event(vc->gfx.dcl.con, touch_slots, i, w, h,
++                               touch_slots[i].x, touch_slots[i].y,
++                               INPUT_MULTI_TOUCH_TYPE_END, &err);
++        if (err) {
++            warn_report_err(err);
++            err = NULL;
++        }
++    }
++}
+diff --git a/ui/gtk.c b/ui/gtk.c
+index 7eb0109..0d347b7 100644
+--- a/ui/gtk.c
++++ b/ui/gtk.c
+@@ -42,6 +42,7 @@
+ 
+ #include "ui/console.h"
+ #include "ui/gtk.h"
++#include "ui/gtk-touch.h"
+ #include <reims_vgpu.h>
+ #include "hw/pci/pci_device.h"
+ #include "hw/display/include/vmware_vga_dxvk_wsi.h"
+@@ -69,6 +70,15 @@ static bool gd_is_direct_dmabuf(VirtualConsole *vc)
+     return direct && vc->gfx.direct_dmabuf;
+ }
+ 
++/* Scanout size for the touch/gesture module. */
++void gd_touch_console_size(VirtualConsole *vc, int *w, int *h)
++{
++    *w = gd_is_direct_dmabuf(vc) ? vc->gfx.direct_width
++                                 : surface_width(vc->gfx.ds);
++    *h = gd_is_direct_dmabuf(vc) ? vc->gfx.direct_height
++                                 : surface_height(vc->gfx.ds);
++}
++
+ #ifdef G_OS_WIN32
+ #include <gdk/gdkwin32.h>
+ #endif
+@@ -161,7 +171,6 @@ typedef struct VCChardev VCChardev;
+ DECLARE_INSTANCE_CHECKER(VCChardev, VC_CHARDEV,
+                          TYPE_CHARDEV_VC)
+ 
+-static struct touch_slot touch_slots[INPUT_EVENT_SLOTS_MAX];
+ 
+ bool gtk_use_gl_area;
+ 
+@@ -1005,6 +1014,9 @@ static gboolean gd_draw_event(GtkWidget *widget, cairo_t *cr, void *opaque)
+         error_free(reims_err);
+     }
+     if (gd_is_direct_dmabuf(vc)) {
++        if (g_getenv("VMVGA_UI_TRACE")) {
++            fprintf(stderr, "VMVGA-UI draw reblit\n");
++        }
+         /* Damage-driven re-blit: present the last scanout on GTK damage so
+          * the window does not stay on a stale frame. */
+         vmm_gtk_dmabuf_present();
+@@ -1109,6 +1121,9 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
+         vmsvga3d_dxvk_wsi_get_size(&pw, &ph);
+         ww_surface = pw;
+         wh_surface = ph;
++    } else if (gd_is_direct_dmabuf(vc)) {
++        ww_surface = vc->gfx.direct_width;
++        wh_surface = vc->gfx.direct_height;
+     } else {
+         ww_surface = surface_width(vc->gfx.ds) * vc->gfx.scale_x;
+         wh_surface = surface_height(vc->gfx.ds) * vc->gfx.scale_y;
+@@ -1134,10 +1149,10 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
+      * `motion` is reported in `widget` coordinates
+      * so translating it to the coordinates in `vc`.
+      */
+-    double input_scale_x = vmsvga3d_dxvk_wsi_is_presenting()
+-                           ? 1.0 : vc->gfx.scale_x;
+-    double input_scale_y = vmsvga3d_dxvk_wsi_is_presenting()
+-                           ? 1.0 : vc->gfx.scale_y;
++    double input_scale_x = (vmsvga3d_dxvk_wsi_is_presenting() ||
++                            gd_is_direct_dmabuf(vc)) ? 1.0 : vc->gfx.scale_x;
++    double input_scale_y = (vmsvga3d_dxvk_wsi_is_presenting() ||
++                            gd_is_direct_dmabuf(vc)) ? 1.0 : vc->gfx.scale_y;
+     fbx = (motion->x - wx_offset) / input_scale_x;
+     fby = (motion->y - wy_offset) / input_scale_y;
+ 
+@@ -1148,6 +1163,9 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
+         uint32_t sw, sh;
+         if (vmsvga3d_dxvk_wsi_is_presenting()) {
+             vmsvga3d_dxvk_wsi_get_size(&sw, &sh);
++        } else if (gd_is_direct_dmabuf(vc)) {
++            sw = vc->gfx.direct_width;
++            sh = vc->gfx.direct_height;
+         } else {
+             sw = surface_width(vc->gfx.ds);
+             sh = surface_height(vc->gfx.ds);
+@@ -1308,51 +1326,6 @@ static gboolean gd_scroll_event(GtkWidget *widget, GdkEventScroll *scroll,
+ }
+ 
+ 
+-static gboolean gd_touch_event(GtkWidget *widget, GdkEventTouch *touch,
+-                               void *opaque)
+-{
+-    VirtualConsole *vc = opaque;
+-    Error *err = NULL;
+-    uint64_t num_slot = GPOINTER_TO_UINT(touch->sequence);
+-    int type = -1;
+-
+-    {
+-        static int trace_en = -1;
+-        if (trace_en < 0) {
+-            trace_en = g_getenv("VMVGA_TOUCH_TRACE") != NULL;
+-        }
+-        if (trace_en) {
+-            fprintf(stderr, "VMVGA-TOUCH gdk type=%d slot=%llu x=%.1f y=%.1f\n",
+-                    touch->type, (unsigned long long)num_slot, touch->x,
+-                    touch->y);
+-        }
+-    }
+-
+-    switch (touch->type) {
+-    case GDK_TOUCH_BEGIN:
+-        type = INPUT_MULTI_TOUCH_TYPE_BEGIN;
+-        break;
+-    case GDK_TOUCH_UPDATE:
+-        type = INPUT_MULTI_TOUCH_TYPE_UPDATE;
+-        break;
+-    case GDK_TOUCH_END:
+-    case GDK_TOUCH_CANCEL:
+-        type = INPUT_MULTI_TOUCH_TYPE_END;
+-        break;
+-    default:
+-        warn_report("gtk: unexpected touch event type");
+-        return FALSE;
+-    }
+-
+-    qemu_input_touch_event(vc->gfx.dcl.con, touch_slots,
+-                           num_slot, surface_width(vc->gfx.ds),
+-                           surface_height(vc->gfx.ds), touch->x,
+-                           touch->y, type, &err);
+-    if (err) {
+-        warn_report_err(err);
+-    }
+-    return TRUE;
+-}
+ 
+ static const guint16 *gd_get_keymap(size_t *maplen, bool *xorgevdev)
+ {
+@@ -1528,11 +1501,17 @@ static gboolean gd_grab_broken_event(GtkWidget *widget,
+     return TRUE;
+ }
+ 
++
+ static gboolean gd_event(GtkWidget *widget, GdkEvent *event, void *opaque)
+ {
+     if (event->type == GDK_MOTION_NOTIFY) {
+         return gd_motion_event(widget, &event->motion, opaque);
+     }
++    if (event->type == GDK_TOUCHPAD_SWIPE ||
++        event->type == GDK_TOUCHPAD_PINCH) {
++        gd_touchpad_gesture(opaque, event);
++        return TRUE;
++    }
+     return FALSE;
+ }
+ 
+@@ -2083,23 +2062,9 @@ static gboolean gd_focus_out_event(GtkWidget *widget,
+ {
+     VirtualConsole *vc = opaque;
+     GtkDisplayState *s = vc->s;
+-    Error *err = NULL;
+-    int i;
+ 
+     /* End any in-flight contacts before Alt-Tab swallows their lift events. */
+-    for (i = 0; i < INPUT_EVENT_SLOTS_MAX; i++) {
+-        if (touch_slots[i].tracking_id == -1) {
+-            continue;
+-        }
+-        qemu_input_touch_event(vc->gfx.dcl.con, touch_slots, i,
+-                               vc->gfx.ds ? surface_width(vc->gfx.ds) : 0,
+-                               vc->gfx.ds ? surface_height(vc->gfx.ds) : 0,
+-                               touch_slots[i].x, touch_slots[i].y,
+-                               INPUT_MULTI_TOUCH_TYPE_END, &err);
+-        if (err) {
+-            warn_report_err(err);
+-        }
+-    }
++    gd_touch_end_all(vc);
+     win32_kbd_set_window(NULL);
+     gtk_release_modifiers(s);
+     return TRUE;
+@@ -2738,6 +2703,7 @@ add_gfx_console(GtkDisplayState *s, QemuConsole *con)
+                           GDK_BUTTON_RELEASE_MASK |
+                           GDK_BUTTON_MOTION_MASK |
+                           GDK_TOUCH_MASK |
++                          GDK_TOUCHPAD_GESTURE_MASK |
+                           GDK_ENTER_NOTIFY_MASK |
+                           GDK_LEAVE_NOTIFY_MASK |
+                           GDK_SCROLL_MASK |
+@@ -2834,7 +2800,7 @@ static void gd_create_menu_view(GtkDisplayState *s, DisplayOptions *opts)
+     GtkWidget *separator;
+     QemuConsole *con;
+     bool zoom_to_fit = false;
+-    int vc, i;
++    int vc;
+ 
+     view_menu = gtk_menu_new();
+     s->view_menu = view_menu;
+@@ -2924,10 +2890,7 @@ static void gd_create_menu_view(GtkDisplayState *s, DisplayOptions *opts)
+         s->keep_aspect_ratio = s->opts->u.gtk.keep_aspect_ratio;
+     }
+ 
+-    for (i = 0; i < INPUT_EVENT_SLOTS_MAX; i++) {
+-        struct touch_slot *slot = &touch_slots[i];
+-        slot->tracking_id = -1;
+-    }
++    gd_touch_reset();
+ 
+ #if defined(CONFIG_VTE)
+     /* vte */
+@@ -3022,6 +2985,7 @@ static void gd_vc_free(void *p)
+         break;
+     }
+ 
++    gd_touch_release_drop(vc);
+     if (vc->window) {
+         gtk_widget_destroy(vc->window);
+     } else if (vc->tab_item) {
+diff --git a/ui/meson.build b/ui/meson.build
+index 39829a2..6f0b461 100644
+--- a/ui/meson.build
++++ b/ui/meson.build
+@@ -155,7 +155,7 @@ if gtk.found()
+   endif
+ 
+   gtk_ss = ss.source_set()
+-  gtk_ss.add(gtk, vte, pixman, files('gtk.c'))
++  gtk_ss.add(gtk, vte, pixman, files('gtk.c', 'gtk-touch.c'))
+   gtk_ss.add(files('gtk-clipboard.c'))
+   gtk_ss.add(when: x11, if_true: files('x_keymap.c'))
+   gtk_ss.add(when: opengl, if_true: files('gtk-gl-area.c'))
+diff --git a/ui/gtk.c b/ui/gtk.c
+--- a/ui/gtk.c
++++ b/ui/gtk.c
+@@ -1284,6 +1284,22 @@
+     bool has_vertical = false;
+     bool has_horizontal = false;
+ 
++    {
++        static int gestures_en = -1;
++        if (gestures_en < 0) {
++            const char *v = g_getenv("VMM_GTK_GESTURES");
++            gestures_en = !(v && g_strcmp0(v, "0") == 0);
++        }
++        /*
++         * With a native evdev trackpad the guest already receives
++         * multitouch scroll; drop the host pointer's smooth touchpad
++         * scroll translation so it cannot double it as wheel clicks.
++         * Discrete mouse-wheel events still pass through.
++         */
++        if (!gestures_en && scroll->direction == GDK_SCROLL_SMOOTH) {
++            return TRUE;
++        }
++    }
+ 
+     if (scroll->direction == GDK_SCROLL_UP) {
+         btn_vertical = INPUT_BUTTON_WHEEL_UP;
+diff --git a/ui/gtk.c b/ui/gtk.c
+--- a/ui/gtk.c
++++ b/ui/gtk.c
+@@ -1284,6 +1284,22 @@
+     bool has_vertical = false;
+     bool has_horizontal = false;
+ 
++    {
++        static int gestures_en = -1;
++        if (gestures_en < 0) {
++            const char *v = g_getenv("VMM_GTK_GESTURES");
++            gestures_en = !(v && g_strcmp0(v, "0") == 0);
++        }
++        /*
++         * With a native evdev trackpad the guest already receives
++         * multitouch scroll; drop the host pointer's scroll translation
++         * entirely so it cannot double it as wheel clicks.  The guest
++         * pointer still works for motion and buttons.
++         */
++        if (!gestures_en) {
++            return TRUE;
++        }
++    }
+ 
+ 
+     if (scroll->direction == GDK_SCROLL_UP) {
+diff --git a/ui/gtk.c b/ui/gtk.c
+--- a/ui/gtk.c
++++ b/ui/gtk.c
+@@ -1292,11 +1292,12 @@
+         }
+         /*
+          * With a native evdev trackpad the guest already receives
+-         * multitouch scroll; drop the host pointer's scroll translation
+-         * entirely so it cannot double it as wheel clicks.  The guest
+-         * pointer still works for motion and buttons.
++         * multitouch scroll; drop the host pointer's smooth (touchpad)
++         * scroll translation so it cannot double it as wheel clicks.
++         * Discrete wheel events (a real mouse wheel) still pass: the
++         * pad never produces those, the mouse always does.
+          */
+-        if (!gestures_en) {
++        if (!gestures_en && scroll->direction == GDK_SCROLL_SMOOTH) {
+             return TRUE;
+         }
+     }

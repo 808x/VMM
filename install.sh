@@ -1692,6 +1692,7 @@ install_launchers() {
     install -m 0755 "$DIR/share/bin/vmm-vfio-ctl" "$prefix/libexec/vmm-vfio-ctl"
     install -m 0755 "$DIR/share/bin/vmm-host-tools" "$prefix/bin/vmm-host-tools"
     install -m 0755 "$DIR/share/bin/vmm-define" "$prefix/bin/vmm-define"
+    install -m 0755 "$DIR/tools/vmm-touch-helper.py" "$prefix/bin/vmm-touch-helper.py"
     mkdir -p "$prefix/share/icons"
     install -m 0644 "$DIR/share/icons/vmm.png" "$prefix/share/icons/vmm.png"
     build_embed_shim

@@ -6,33 +6,6 @@
 # VMM_DEPS: reims
 
 --- a/hw/display/reims-graphics-pci.c
-+++ b/hw/display/reims-graphics-pci.c
-@@ -281,6 +281,13 @@
-     ReimsGraphicsPrefault *prefault;
- };
- 
-+/* The GTK display lives in ui/gtk.c, where this state struct is not visible.
-+ * Give it the device handle without exposing the struct or its layout there. */
-+RvgGraphicsDevice *reims_graphics_pci_device(Object *obj)
-+{
-+    return REIMS_GRAPHICS_PCI(obj)->device;
-+}
-+
- QEMU_BUILD_BUG_ON(RVG_GRAPHICS_MSIX_VECTORS != 1);
- 
- static Error *reims_graphics_mig_blocker;
---- a/include/ui/gtk.h
-+++ b/include/ui/gtk.h
-@@ -44,6 +44,9 @@
-     double preferred_scale;
-     double scale_x;
-     double scale_y;
-+    /* GTK scanout surface state (reims device and direct-dmabuf paths) */
-+    Display *xdisplay;
-+    uint64_t xid;
- #if defined(CONFIG_OPENGL)
-     QemuGLShader *gls;
-     EGLContext ectx;
 --- a/ui/gtk.c
 +++ b/ui/gtk.c
 @@ -42,6 +42,14 @@
@@ -50,7 +23,7 @@
  #ifdef G_OS_WIN32
  #include <gdk/gdkwin32.h>
  #endif
-@@ -790,6 +798,19 @@
+@@ -790,6 +798,18 @@
      double pw = width, ph = height;
      double sx = vc->gfx.scale_x, sy = vc->gfx.scale_y;
      GdkWindow *window = gtk_widget_get_window(GTK_WIDGET(area));
@@ -61,7 +34,6 @@
 +        if (obj && object_dynamic_cast(obj, TYPE_REIMS_GRAPHICS_PCI)) {
 +            RvgGraphicsDevice *dev = reims_graphics_pci_device(obj);
 +            uint32_t head = qemu_console_get_head(vc->gfx.dcl.con);
-+            error_report("REIMS-GTK: resize_event %dx%d", width, height);
 +            rvg_graphics_device_set_gtk_surface(dev, head,
 +                vc->gfx.xdisplay, vc->gfx.xid, width, height);
 +        }
@@ -70,7 +42,7 @@
      const int gs = gdk_window_get_scale_factor(window);
  
      if (!vc->s->free_scale && !vc->s->full_screen) {
-@@ -940,10 +961,36 @@
+@@ -940,10 +960,36 @@
      int ww_widget, wh_widget, ww_surface, wh_surface;
      int fbw, fbh;
  
@@ -108,34 +80,28 @@
              return FALSE;
          } else {
  #ifdef CONFIG_X11
-@@ -2453,6 +2500,93 @@
+@@ -2318,6 +2364,83 @@
  
  /** Window Creation **/
  
 +static void gtk_surface_realize(GtkWidget *widget, VirtualConsole *vc)
 +{
-+    error_report("REIMS-GTK: realize fired con=%p", (void *)vc->gfx.dcl.con);
 +    if (!vc->gfx.dcl.con) {
 +        return;
 +    }
 +    Error *err = NULL;
 +    Object *obj = object_property_get_link(OBJECT(vc->gfx.dcl.con), "device", &err);
-+    error_report("REIMS-GTK: obj=%p typename=%s", (void *)obj,
-+                 obj ? object_get_typename(obj) : "(null)");
 +    if (!obj || !object_dynamic_cast(obj, TYPE_REIMS_GRAPHICS_PCI)) {
 +        error_free(err);
 +        return;
 +    }
 +    GdkWindow *gwin = gtk_widget_get_window(widget);
-+    error_report("REIMS-GTK: gwin=%p x11=%d", (void *)gwin,
-+                 gwin ? GDK_IS_X11_WINDOW(gwin) : -1);
 +    if (!GDK_IS_X11_WINDOW(gwin)) {
 +        error_free(err);
 +        return;
 +    }
 +    GdkDisplay *gdk_dpy = gdk_window_get_display(gwin);
 +    GdkX11Display *x11_dpy = GDK_X11_DISPLAY(gdk_dpy);
-+    error_report("REIMS-GTK: x11_dpy=%p", (void *)x11_dpy);
 +    if (!x11_dpy) {
 +        error_free(err);
 +        return;
@@ -151,10 +117,7 @@
 +    vc->gfx.xdisplay = xdisplay;
 +    vc->gfx.xid = xid;
 +
-+    RvgStatus status = rvg_graphics_device_set_gtk_surface(
-+        dev, head, xdisplay, xid, width, height);
-+    error_report("REIMS-GTK: set_gtk_surface status=%d %dx%d reads_len=%zu",
-+                 status, width, height, rvg_graphics_device_reads_len(dev));
++    rvg_graphics_device_set_gtk_surface(dev, head, xdisplay, xid, width, height);
 +    error_free(err);
 +}
 +
@@ -192,7 +155,6 @@
 +    }
 +    RvgGraphicsDevice *dev = reims_graphics_pci_device(obj);
 +    uint32_t head = qemu_console_get_head(vc->gfx.dcl.con);
-+    error_report("REIMS-GTK: size_allocate %dx%d", allocation->width, allocation->height);
 +    rvg_graphics_device_set_gtk_surface(dev, head, vc->gfx.xdisplay,
 +                                        vc->gfx.xid, allocation->width,
 +                                        allocation->height);
@@ -202,7 +164,7 @@
  static void gd_connect_vc_gfx_signals(VirtualConsole *vc)
  {
      g_signal_connect(vc->gfx.drawing_area, "draw",
-@@ -2466,6 +2600,14 @@
+@@ -2331,6 +2454,14 @@
                           G_CALLBACK(gd_resize_event), vc);
      }
  #endif
@@ -217,7 +179,7 @@
      if (qemu_console_is_graphic(vc->gfx.dcl.con)) {
          g_signal_connect(vc->gfx.drawing_area, "event",
                           G_CALLBACK(gd_event), vc);
-@@ -2614,6 +2756,10 @@
+@@ -2477,6 +2608,10 @@
      vc->gfx.scale_x = vc->gfx.preferred_scale;
      vc->gfx.scale_y = vc->gfx.preferred_scale;
  
@@ -266,42 +228,10 @@
      if (!vc->gfx.gls || !vc->gfx.ds) {
          return;
      }
-@@ -215,11 +237,50 @@
+@@ -215,11 +237,16 @@
      }
  }
  
-+/* REIMS-DIAG: host presentation cadence for non-reims consoles (CachyOS Venus,
-+ * Windows vmvga). Reports the call rate and the worst inter-call gap to tell a
-+ * guest-side cadence problem from a host presentation one. */
-+typedef struct {
-+    guint64 n;
-+    guint64 max_gap_us;
-+    gint64 last_us;
-+} GtkEglDiag;
-+
-+static void gtk_egl_diag_tick(GtkEglDiag *d, const char *what, const char *branch)
-+{
-+    gint64 now = g_get_monotonic_time();
-+
-+    if (d->last_us != 0) {
-+        guint64 gap = (guint64)(now - d->last_us);
-+        if (gap > d->max_gap_us) {
-+            d->max_gap_us = gap;
-+        }
-+    }
-+    d->last_us = now;
-+    d->n++;
-+    if (d->n % 120 == 0) {
-+        error_report("REIMS-DIAG %s n=%" G_GUINT64_FORMAT
-+                     " max_gap_us=%" G_GUINT64_FORMAT " branch=%s",
-+                     what, d->n, d->max_gap_us, branch);
-+        d->max_gap_us = 0;
-+    }
-+}
-+
-+static GtkEglDiag gtk_egl_diag_update;
-+static GtkEglDiag gtk_egl_diag_refresh;
-+static GtkEglDiag gtk_egl_diag_flush;
 +
  void gd_egl_update(DisplayChangeListener *dcl,
                     int x, int y, int w, int h)
@@ -312,41 +242,27 @@
 +        return;
 +    }
 +
-+    gtk_egl_diag_tick(&gtk_egl_diag_update, "egl-update", "tex");
-+
      if (!vc->gfx.gls || !vc->gfx.ds) {
          return;
      }
-@@ -236,6 +297,19 @@
+@@ -236,6 +263,10 @@
  {
      VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
  
 +    if (gd_egl_is_reims(vc)) {
-+        static bool logged;
-+        if (!logged) {
-+            logged = true;
-+            error_report("REIMS-GTK: egl console refresh suppressed (Vulkan presenter draws)");
-+        }
 +        return;
 +    }
-+
-+    gtk_egl_diag_tick(&gtk_egl_diag_refresh, "egl-refresh",
-+                      (vc->gfx.guest_fb.dmabuf && vc->gfx.draw_submitted)
-+                          ? "draw" : "hw_update");
 +
      gd_update_monitor_refresh_rate(
              vc, vc->window ? vc->window : vc->gfx.drawing_area);
  
-@@ -504,12 +578,27 @@
+@@ -504,12 +535,24 @@
      VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
      GtkWidget *area = vc->gfx.drawing_area;
  
 +    if (gd_egl_is_reims(vc)) {
 +        return;
 +    }
-+
-+    gtk_egl_diag_tick(&gtk_egl_diag_flush, "egl-flush",
-+                      vc->gfx.scanout_mode ? "scanout" : "queue");
 +
      if (vc->gfx.guest_fb.dmabuf && !vc->gfx.draw_submitted) {
          vc->gfx.draw_submitted = true;
@@ -366,3 +282,31 @@
  }
  
  void gtk_egl_init(DisplayGLMode mode)
+--- a/include/ui/gtk.h
++++ b/include/ui/gtk.h
+@@ -44,6 +44,9 @@
+     double preferred_scale;
+     double scale_x;
+     double scale_y;
++    /* GTK scanout surface state (reims device and direct-dmabuf paths) */
++    Display *xdisplay;
++    uint64_t xid;
+ #if defined(CONFIG_OPENGL)
+     QemuGLShader *gls;
+     EGLContext ectx;
+--- a/hw/display/reims-graphics-pci.c
++++ b/hw/display/reims-graphics-pci.c
+@@ -281,6 +281,13 @@
+     ReimsGraphicsPrefault *prefault;
+ };
+ 
++/* The GTK display lives in ui/gtk.c, where this state struct is not visible.
++ * Give it the device handle without exposing the struct or its layout there. */
++RvgGraphicsDevice *reims_graphics_pci_device(Object *obj)
++{
++    return REIMS_GRAPHICS_PCI(obj)->device;
++}
++
+ QEMU_BUILD_BUG_ON(RVG_GRAPHICS_MSIX_VECTORS != 1);
+ 
+ static Error *reims_graphics_mig_blocker;

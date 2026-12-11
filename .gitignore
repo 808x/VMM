@@ -4,3 +4,8 @@
 __pycache__/
 *.pyc
 *.bak
+/archive/
+/prefix_bak/
+
+/tools/replay-touchpad
+/tools/replay-hold
