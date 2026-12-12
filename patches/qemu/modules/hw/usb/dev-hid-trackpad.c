@@ -234,7 +234,6 @@ static const USBDesc desc_apple = {
         .iSerialNumber     = STR_SERIAL_TRACKPAD,
     },
     .full = &desc_device_apple,
-    .high = &desc_device_apple,
     .str  = desc_trackpad_strings,
 };
 

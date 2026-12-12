@@ -10,6 +10,9 @@
 extern const VMStateDescription vmstate_hid_trackpad;
 extern const VMStateDescription vmstate_hid_trackpad_state;
 
+/* True when an Apple-personality trackpad was realized in this process. */
+extern bool hid_trackpad_apple_guest;
+
 #define HID_TRACKPAD_SLOTS 5
 
 /* Report IDs used by the PTP personality. */
@@ -64,12 +67,15 @@ typedef struct HIDTrackpadState {
     uint8_t apple_frame[1388];
     int apple_frame_len;
     int apple_frame_off;
+    bool apple_frame_post;
+    bool apple_y_3plus;
     uint32_t apple_ts;
     int64_t frame_us;
     int64_t report_us;
     uint8_t apple_post[64];
     int apple_post_len;
     int apple_post_stage;
+    uint32_t apple_post_ts;  /* full-domain ts of the Stop frame */
     int64_t scan_base_us;
     int surface_mm_x; /* hundredths of mm, from host ABS resolution */
     int surface_mm_y;
@@ -86,6 +92,8 @@ typedef struct HIDTrackpadState {
     int ptp_last_count;      /* tip-on finger count at previous build */
     int64_t ptp_settle_until; /* landing-settle deadline, 100us ticks */
     int64_t ptp_seq_start;   /* sequence start (100us ticks), 0 = none */
+    int settle_cx, settle_cy; /* frozen centroid during a settle window */
+    bool settle_c_valid;
     HIDTrackpadEvdev *evdev;
 } HIDTrackpadState;
 
@@ -94,8 +102,11 @@ void hid_trackpad_reset(HIDState *hs);
 void hid_trackpad_free(HIDState *hs);
 void hid_trackpad_commit(HIDState *hs);
 void hid_trackpad_retire_lifted(HIDTrackpadState *tp);
+void hid_trackpad_apple_abort_postlift(HIDTrackpadState *tp);
 void hid_trackpad_set_surface(HIDTrackpadState *tp, int mm_x, int mm_y);
-void hid_trackpad_evdev_set_apple_gain_y(HIDState *hs, int value);
+void hid_trackpad_evdev_reset_tp(HIDTrackpadState *tp);
+void hid_trackpad_evdev_reset(HIDState *hs);
+bool hid_trackpad_evdev_expire_lifts(HIDState *hs);
 int hid_trackpad_poll(HIDState *hs, uint8_t *buf, int len);
 int hid_trackpad_evdev_open(HIDState *hs, const char *path, bool grab,
                             Error **errp);

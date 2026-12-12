@@ -3,6 +3,8 @@
 #include "qapi/error.h"
 #include "hw/input/hid-trackpad.h"
 
+bool hid_trackpad_apple_guest;
+
 /* Microsoft's published sample PTPHQA blob (any 256 bytes on Windows 10). */
 static const uint8_t hid_trackpad_cert_blob[HID_TP_CERT_SIZE] = {
     0xfc, 0x28, 0xfe, 0x84, 0x40, 0xcb, 0x9a, 0x87, 0x0d, 0xbe, 0x57, 0x3c,
@@ -43,9 +45,9 @@ static const uint8_t hid_trackpad_cert_blob[HID_TP_CERT_SIZE] = {
     0x75, 0x01, 0x95, 0x02, 0x81, 0x03,        /* 2 bits padding */            \
     0x05, 0x01, 0x15, 0x00, 0x26, 0xff, 0x0f,  /* GD, logical 0..4095 */       \
     0x75, 0x10, 0x55, 0x0e, 0x65, 0x13,        /* 16 bits, -2 exp, inch */     \
-    0x09, 0x30, 0x35, 0x00, 0x46, 0x4d, 0x02,  /* X, physical 0..589 (149.6mm, per pad firmware HID descriptor) */ \
+    0x09, 0x30, 0x35, 0x00, 0x46, 0x9d, 0x01,  /* X physical 413 (105mm, generic fallback; runtime patch overrides) */ \
     0x95, 0x01, 0x81, 0x02,                    /* X input */                   \
-    0x46, 0x5d, 0x01, 0x09, 0x31, 0x81, 0x02,  /* Y physical max 349 (88.6mm) */ \
+    0x46, 0x14, 0x01, 0x09, 0x31, 0x81, 0x02,  /* Y physical 276 (70mm, generic fallback) */ \
     0xc0
 
 /* Microsoft Precision Touchpad report descriptor: PTP collection,
@@ -133,6 +135,20 @@ static HIDTrackpadState *hid_trackpad_state(HIDState *hs)
     return hs->tp;
 }
 
+void hid_trackpad_apple_abort_postlift(HIDTrackpadState *tp)
+{
+    if (!tp) {
+        return;
+    }
+    tp->apple_post_stage = 0;
+    tp->apple_post_len = 0;
+    if (tp->apple_frame_post) {
+        tp->apple_frame_len = 0;
+        tp->apple_frame_off = 0;
+        tp->apple_frame_post = false;
+    }
+}
+
 void hid_trackpad_retire_lifted(HIDTrackpadState *tp)
 {
     int i;
@@ -179,6 +195,7 @@ void hid_trackpad_reset(HIDState *hs)
         tp->slot[i].ptp_x = 0;
         tp->slot[i].ptp_y = 0;
     }
+    hid_trackpad_evdev_reset(hs);
     if (tp->keepalive_timer) {
         timer_del(tp->keepalive_timer);
     }
@@ -187,6 +204,7 @@ void hid_trackpad_reset(HIDState *hs)
     tp->ptp_last_count = 0;
     tp->ptp_settle_until = 0;
     tp->ptp_seq_start = 0;
+    tp->settle_c_valid = false;
     tp->input_mode = 0x03; /* experiment: keep PTP mode across USB reset */
     tp->button_type = 0; /* clickpad */
     tp->selective_reporting = 0x03; /* spec default after power reset */
@@ -201,11 +219,14 @@ void hid_trackpad_reset(HIDState *hs)
     tp->fallback_dx = tp->fallback_dy = 0;
     tp->apple_frame_len = 0;
     tp->apple_frame_off = 0;
+    tp->apple_frame_post = false;
+    tp->apple_y_3plus = false;
     tp->apple_ts = 0;
     tp->frame_us = 0;
     tp->report_us = 0;
     tp->apple_post_len = 0;
     tp->apple_post_stage = 0;
+    tp->apple_post_ts = 0;
     tp->scan_base_us = 0;
 }
 
@@ -228,6 +249,11 @@ static uint64_t hid_trackpad_report_us(HIDTrackpadState *tp)
         t = tp->report_us + 8000;
     } else if (t <= tp->report_us) {
         t = tp->report_us + 100;
+    } else if (tp->report_us > 0 && t - tp->report_us > 50000) {
+        /* Clamp an idle gap: the guest clears its timestamp offset when
+         * a contact arrives with a jumped device timestamp, which gates
+         * the next gesture. */
+        t = tp->report_us + 8000;
     }
     tp->report_us = t;
     tp->frame_us = 0;
@@ -251,6 +277,7 @@ static int hid_trackpad_build_report(HIDState *hs)
     HIDTrackpadState *tp = hid_trackpad_state(hs);
     uint8_t *b = tp->report;
     int i, k, p = 0, count = 0;
+    int cur_cx = 0, cur_cy = 0;
     int order[HID_TRACKPAD_SLOTS], no = 0;
     static int settle_ticks = -1;
     uint64_t now_tick, scan;
@@ -293,10 +320,37 @@ static int hid_trackpad_build_report(HIDState *hs)
                 uint64_t cap = tp->ptp_seq_start + 2500;
 
                 tp->ptp_settle_until = until < cap ? until : cap;
+                tp->settle_c_valid = false;
             }
             frozen = now_tick < tp->ptp_settle_until;
         }
         tp->ptp_last_count = tipon;
+    }
+    if (frozen) {
+        int cn = 0;
+
+        for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
+            if (tp->slot[i].active && !tp->slot[i].just_lifted &&
+                tp->slot[i].tool_type != 2) {
+                cur_cx += MAX(0, MIN(0x7fff, tp->slot[i].x));
+                cur_cy += MAX(0, MIN(0x7fff, tp->slot[i].y));
+                cn++;
+            }
+        }
+        if (cn == 0) {
+            frozen = false;
+            tp->settle_c_valid = false;
+        } else {
+            cur_cx /= cn;
+            cur_cy /= cn;
+            if (!tp->settle_c_valid) {
+                tp->settle_cx = cur_cx;
+                tp->settle_cy = cur_cy;
+                tp->settle_c_valid = true;
+            }
+        }
+    } else {
+        tp->settle_c_valid = false;
     }
 
     /* Active contacts first: Contact Count may be read positionally. */
@@ -344,6 +398,11 @@ static int hid_trackpad_build_report(HIDState *hs)
             } else if (!frozen) {
                 slot->ptp_x = tx;
                 slot->ptp_y = ty;
+            } else {
+                /* Freeze the centroid, keep the contact offsets: a fresh
+                 * pinch must not have its separation frozen. */
+                slot->ptp_x = tp->settle_cx + (tx - cur_cx);
+                slot->ptp_y = tp->settle_cy + (ty - cur_cy);
             }
             x = hid_trackpad_scale(slot->ptp_x);
             y = hid_trackpad_scale(slot->ptp_y);
@@ -421,7 +480,12 @@ static void hid_trackpad_flush(DeviceState *dev)
                 tp->input_mode, tp->pending);
     }
     if (tp->input_mode == 0x03) {
-        hid_trackpad_build_report(hs);
+        /* The Apple serializer owns its own clock.  Running the PTP
+         * builder here would consume the event time and then add the
+         * 8 ms interpolation again, making the device clock run fast. */
+        if (!tp->apple_mode) {
+            hid_trackpad_build_report(hs);
+        }
         if (!tp->apple_mode || tp->apple_mt_enabled) {
             tp->fallback_dx = tp->fallback_dy = 0;
         }
@@ -476,11 +540,13 @@ static void hid_trackpad_keepalive_cb(void *opaque)
     HIDState *hs = opaque;
     HIDTrackpadState *tp = hid_trackpad_state(hs);
     bool any = false;
+    bool expired;
     int tipon = 0, i;
 
     if (!tp) {
         return;
     }
+    expired = hid_trackpad_evdev_expire_lifts(hs);
     for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
         if (!tp->slot[i].active) {
             continue;
@@ -490,18 +556,20 @@ static void hid_trackpad_keepalive_cb(void *opaque)
             tipon++;
         }
     }
-    if (tp->apple_mode) {
-        if (!any) {
+    if (!expired) {
+        if (tp->apple_mode) {
+            if (!any) {
+                return;
+            }
+        } else if (tp->ptp_zero_pending) {
+            tp->ptp_zero_pending = false; /* flush below builds the 0 report */
+        } else if (!(tipon >= 2 || (tipon == 1 && tp->ptp_session))) {
+            /*
+             * One finger before any gesture: the usb-tablet owns the
+             * pointer (evdev session logic), so stay silent.
+             */
             return;
         }
-    } else if (tp->ptp_zero_pending) {
-        tp->ptp_zero_pending = false; /* flush below builds the 0 report */
-    } else if (!(tipon >= 2 || (tipon == 1 && tp->ptp_session))) {
-        /*
-         * One finger before any gesture: the usb-tablet owns the
-         * pointer (evdev session logic), so stay silent.
-         */
-        return;
     }
     tp->pending = true;
     hid_trackpad_flush((DeviceState *)hs);
@@ -662,11 +730,6 @@ void hid_trackpad_set_surface(HIDTrackpadState *tp, int mm_x, int mm_y)
     }
 }
 
-static uint32_t hid_trackpad_apple_get_ts(const uint8_t *b)
-{
-    return (b[9] >> 3) | ((uint32_t)b[10] << 5) | ((uint32_t)b[11] << 13);
-}
-
 static void hid_trackpad_apple_set_ts(uint8_t *b, uint32_t ts)
 {
     b[9] = ((ts & 0x1f) << 3) | 0x04;
@@ -756,7 +819,7 @@ int hid_trackpad_apple_get_feature(HIDState *hs, uint8_t report_id,
             buf[2] = 0;
             switch (tp->apple_info_id) {
             case 0xdb: rlen = 0x49; break;
-            case 0xd9: rlen = 16; break;
+            case 0xd9: rlen = 0x11; break;
             case 0xd3: rlen = 0x0c; break;
             case 0xd1: rlen = 1; break;
             case 0xd0: rlen = 0x0f; break;
@@ -909,10 +972,20 @@ static int hid_trackpad_apple_build_type5(HIDState *hs, uint8_t *buf, int len)
     }
     tp->apple_ts = ts;
     static int yscale = -1;
+    static int inv_x = -1;
+    static int inv_y = -1;
 
     if (yscale < 0) {
         const char *v = g_getenv("VMM_APPLE_Y_SCALE");
         yscale = v ? atoi(v) : 100;
+    }
+    if (inv_x < 0) {
+        const char *v = g_getenv("VMM_APPLE_INVERT_X");
+        inv_x = v ? atoi(v) != 0 : 1;
+    }
+    if (inv_y < 0) {
+        const char *v = g_getenv("VMM_APPLE_INVERT_Y");
+        inv_y = v ? atoi(v) != 0 : 1;
     }
 
     if (len < p) {
@@ -932,6 +1005,11 @@ static int hid_trackpad_apple_build_type5(HIDState *hs, uint8_t *buf, int len)
             live_count++;
         }
     }
+    if (live_count >= 3) {
+        tp->apple_y_3plus = true;
+    } else if (live_count == 0) {
+        tp->apple_y_3plus = false;
+    }
     for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
         HIDTrackpadSlot *slot = &tp->slot[i];
         uint16_t xv, yv;
@@ -948,9 +1026,16 @@ static int hid_trackpad_apple_build_type5(HIDState *hs, uint8_t *buf, int len)
         f = slot->just_lifted ? 0 : ftype[i];
         {
             int sx = (int)(((int64_t)MAX(0, MIN(slot->x, 0x7fff)) * 8134) / 0x7fff);
-            xv = (uint16_t)(4067 - sx) & 0x1fff;
+            xv = (uint16_t)((inv_x ? sx - 4067 : 4067 - sx)) & 0x1fff;
         }
-        yv = (uint16_t)((((int)(((int64_t)MAX(0, MIN(slot->y, 0x7fff)) * 5206) / 0x7fff) - 2603) * yscale) / 100) & 0x1fff;
+        {
+            int ys = (int)(((int64_t)MAX(0, MIN(slot->y, 0x7fff)) * 5206) / 0x7fff) - 2603;
+
+            if (inv_y && !tp->apple_y_3plus) {
+                ys = -ys;
+            }
+            yv = (uint16_t)((ys * yscale) / 100) & 0x1fff;
+        }
         buf[p + 0] = xv & 0xff;
         buf[p + 1] = ((xv >> 8) & 0x1f) | ((yv & 0x07) << 5);
         buf[p + 2] = (yv >> 3) & 0xff;
@@ -1006,13 +1091,19 @@ static int hid_trackpad_apple_build_post(HIDTrackpadState *tp)
 {
     uint8_t *f = tp->apple_frame;
     int stage = tp->apple_post_stage;
+    uint32_t ts;
 
     if (stage < 1 || stage > 3 || tp->apple_post_len < 12) {
         return 0;
     }
     memcpy(f, tp->apple_post, tp->apple_post_len);
-    hid_trackpad_apple_set_ts(f,
-        hid_trackpad_apple_get_ts(tp->apple_post) + (stage == 3 ? 20 : 10));
+    ts = tp->apple_post_ts + (stage == 3 ? 20 : 10);
+    hid_trackpad_apple_set_ts(f, ts);
+    /* The next real frame can be stamped behind the tail; teach the
+     * monotonic guard in build_type5 the tail's full-domain stamp. */
+    if (ts > tp->apple_ts) {
+        tp->apple_ts = ts;
+    }
     if (tp->apple_post_len >= 21) {
         if (stage == 1) {
             memset(f + 16, 0, 4);
@@ -1023,6 +1114,7 @@ static int hid_trackpad_apple_build_post(HIDTrackpadState *tp)
     }
     tp->apple_frame_len = stage == 3 ? 12 : tp->apple_post_len;
     tp->apple_frame_off = 0;
+    tp->apple_frame_post = true;
     tp->apple_post_stage = stage == 3 ? 0 : stage + 1;
     return tp->apple_frame_len;
 }
@@ -1052,6 +1144,7 @@ int hid_trackpad_apple_mt_poll(HIDState *hs, uint8_t *buf, int len)
         }
         tp->apple_frame_len = n;
         tp->apple_frame_off = 0;
+        tp->apple_frame_post = false;
         tp->pending = false;
         {
             int i, live = 0;
@@ -1065,6 +1158,7 @@ int hid_trackpad_apple_mt_poll(HIDState *hs, uint8_t *buf, int len)
                 memcpy(tp->apple_post, tp->apple_frame, n);
                 tp->apple_post_len = n;
                 tp->apple_post_stage = 1;
+                tp->apple_post_ts = tp->apple_ts;
             }
         }
         if (hid_trackpad_trace() && n >= 0x30) {
@@ -1218,10 +1312,55 @@ int hid_trackpad_set_feature(HIDState *hs, uint8_t report_id,
     }
 }
 
+static int hid_trackpad_state_post_load(void *opaque, int version_id)
+{
+    HIDTrackpadState *tp = opaque;
+    int i;
+
+    (void)version_id;
+    /* Touch input is transient; start the restored device clean.  The
+     * host config fields loaded above are kept. */
+    for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
+        tp->slot[i].active = false;
+        tp->slot[i].just_lifted = false;
+        tp->slot[i].apple_last_valid = false;
+        tp->slot[i].ptp_valid = false;
+    }
+    if (tp->keepalive_timer) {
+        timer_del(tp->keepalive_timer);
+    }
+    tp->pending = false;
+    tp->report_len = 0;
+    tp->button_left = false;
+    memset(tp->fallback, 0, sizeof(tp->fallback));
+    tp->fallback_dx = tp->fallback_dy = 0;
+    tp->apple_frame_len = 0;
+    tp->apple_frame_off = 0;
+    tp->apple_frame_post = false;
+    tp->apple_y_3plus = false;
+    tp->apple_ts = 0;
+    tp->frame_us = 0;
+    tp->report_us = 0;
+    tp->apple_post_len = 0;
+    tp->apple_post_stage = 0;
+    tp->apple_post_ts = 0;
+    tp->scan_base_us = 0;
+    tp->last_scan = 0;
+    tp->ptp_zero_pending = false;
+    tp->ptp_session = false;
+    tp->ptp_last_count = 0;
+    tp->ptp_settle_until = 0;
+    tp->ptp_seq_start = 0;
+    tp->settle_c_valid = false;
+    hid_trackpad_evdev_reset_tp(tp);
+    return 0;
+}
+
 const VMStateDescription vmstate_hid_trackpad_state = {
     .name = "hid-trackpad-state",
     .version_id = 1,
     .minimum_version_id = 1,
+    .post_load = hid_trackpad_state_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8(input_mode, HIDTrackpadState),
         VMSTATE_UINT8(button_type, HIDTrackpadState),

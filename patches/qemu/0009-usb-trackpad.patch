@@ -73,12 +73,14 @@ diff --git a/hw/input/hid.c b/hw/input/hid.c
 diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
 --- a/hw/usb/dev-hid.c
 +++ b/hw/usb/dev-hid.c
-@@ -28,11 +28,13 @@
+@@ -28,11 +28,15 @@
  #include "hw/usb/usb.h"
  #include "migration/vmstate.h"
  #include "desc.h"
 +#include "hw/usb/dev-hid-trackpad.h"
  #include "qapi/error.h"
++#include "qapi/visitor.h"
++#include "qapi/qapi-builtin-type-infos.h"
  #include "qemu/module.h"
  #include "qemu/timer.h"
  #include "hw/input/hid.h"
@@ -87,7 +89,7 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
  #include "hw/core/qdev-properties.h"
  #include "qom/object.h"
  
-@@ -43,10 +45,27 @@
+@@ -43,11 +47,28 @@
      uint32_t usb_version;
      char *display;
      uint32_t head;
@@ -100,7 +102,7 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
  #define TYPE_USB_HID "usb-hid"
 +#define TYPE_USB_TRACKPAD "usb-trackpad"
  OBJECT_DECLARE_SIMPLE_TYPE(USBHIDState, USB_HID)
-+
+ 
 +static const char *usb_hid_trackpad_model(USBHIDState *us)
 +{
 +    return us->model ?: us->trackpad;
@@ -112,10 +114,11 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
 +
 +    return model && !strcmp(model, "apple");
 +}
- 
++
  enum {
      STR_MANUFACTURER = 1,
-@@ -562,6 +581,14 @@
+     STR_PRODUCT_MOUSE,
+@@ -562,6 +583,14 @@
  {
      USBHIDState *us = container_of(hs, USBHIDState, hid);
  
@@ -130,7 +133,7 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
      usb_wakeup(us->intr, 0);
  }
  
-@@ -601,6 +628,17 @@
+@@ -601,6 +630,17 @@
                  memcpy(data, qemu_keyboard_hid_report_descriptor,
                         sizeof(qemu_keyboard_hid_report_descriptor));
                  p->actual_length = sizeof(qemu_keyboard_hid_report_descriptor);
@@ -148,7 +151,7 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
              }
              break;
          default:
-@@ -612,24 +650,50 @@
+@@ -612,24 +652,50 @@
              p->actual_length = hid_pointer_poll(hs, data, length);
          } else if (hs->kind == HID_KEYBOARD) {
              p->actual_length = hid_keyboard_poll(hs, data, length);
@@ -201,7 +204,7 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
              goto fail;
          }
          hs->protocol = value;
-@@ -661,6 +725,29 @@
+@@ -661,6 +727,29 @@
  
      switch (p->pid) {
      case USB_TOKEN_IN:
@@ -231,7 +234,7 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
          if (p->ep->nr == 1) {
              if (hs->kind == HID_MOUSE || hs->kind == HID_TABLET) {
                  hid_pointer_activate(hs);
-@@ -674,6 +761,8 @@
+@@ -674,6 +763,8 @@
                  len = hid_pointer_poll(hs, buf, p->iov.size);
              } else if (hs->kind == HID_KEYBOARD) {
                  len = hid_keyboard_poll(hs, buf, p->iov.size);
@@ -240,7 +243,7 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
              }
              usb_packet_copy(p, buf, len);
          } else {
-@@ -681,6 +770,13 @@
+@@ -681,6 +772,13 @@
          }
          break;
      case USB_TOKEN_OUT:
@@ -254,7 +257,7 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
      default:
      fail:
          p->status = USB_RET_STALL;
-@@ -725,10 +821,50 @@
+@@ -725,12 +823,53 @@
      }
  }
  
@@ -276,6 +279,7 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
 +    }
 +    if (!strcmp(model, "apple")) {
 +        us->hid.tp->apple_mode = true;
++        hid_trackpad_apple_guest = true;
 +    }
 +    if (us->evdev && *us->evdev) {
 +        if (hid_trackpad_evdev_open(&us->hid, us->evdev, us->grab,
@@ -288,39 +292,40 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
 +
  static void usb_tablet_realize(USBDevice *dev, Error **errp)
  {
--
 +    USBHIDState *us = USB_HID(dev);
-+
+ 
 +    if (us->trackpad && strcmp(us->trackpad, "none")) {
 +        usb_trackpad_realize_model(dev, us->trackpad, errp);
 +        return;
 +    }
      usb_hid_initfn(dev, HID_TABLET, &desc_tablet, &desc_tablet2, errp);
-+}
-+
+ }
+ 
 +static void usb_trackpad_realize(USBDevice *dev, Error **errp)
 +{
 +    USBHIDState *us = USB_HID(dev);
 +
 +    usb_trackpad_realize_model(dev, us->model ?: "ptp", errp);
- }
- 
- static void usb_mouse_realize(USBDevice *dev, Error **errp)
-@@ -749,6 +885,13 @@
-         hid_pointer_activate(&s->hid);
-     }
-     return 0;
 +}
 +
+ static void usb_mouse_realize(USBDevice *dev, Error **errp)
+ {
+     usb_hid_initfn(dev, HID_MOUSE, &desc_mouse, &desc_mouse2, errp);
+@@ -751,6 +889,13 @@
+     return 0;
+ }
+ 
 +static bool usb_hid_trackpad_needed(void *opaque, int version_id)
 +{
 +    USBHIDState *us = opaque;
 +
 +    return us->hid.kind == HID_TRACKPAD && us->hid.tp != NULL;
- }
- 
++}
++
  static const VMStateDescription vmstate_usb_ptr = {
-@@ -759,6 +902,10 @@
+     .name = "usb-ptr",
+     .version_id = 1,
+@@ -759,6 +904,10 @@
      .fields = (const VMStateField[]) {
          VMSTATE_USB_DEVICE(dev, USBHIDState),
          VMSTATE_HID_POINTER_DEVICE(hid, USBHIDState),
@@ -331,7 +336,7 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
          VMSTATE_END_OF_LIST()
      }
  };
-@@ -774,6 +921,17 @@
+@@ -774,6 +923,17 @@
      }
  };
  
@@ -349,7 +354,7 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
  static void usb_hid_class_initfn(ObjectClass *klass, const void *data)
  {
      USBDeviceClass *uc = USB_DEVICE_CLASS(klass);
-@@ -797,6 +955,9 @@
+@@ -797,6 +957,9 @@
          DEFINE_PROP_UINT32("usb_version", USBHIDState, usb_version, 2),
          DEFINE_PROP_STRING("display", USBHIDState, display),
          DEFINE_PROP_UINT32("head", USBHIDState, head, 0),
@@ -359,13 +364,10 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
  };
  
  static void usb_tablet_class_initfn(ObjectClass *klass, const void *data)
-@@ -862,6 +1023,32 @@
-     .name          = "usb-kbd",
-     .parent        = TYPE_USB_HID,
-     .class_init    = usb_keyboard_class_initfn,
-+    .secure        = true,
-+};
-+
+@@ -865,6 +1028,32 @@
+     .secure        = true,
+ };
+ 
 +static const Property usb_trackpad_properties[] = {
 +    DEFINE_PROP_UINT32("usb_version", USBHIDState, usb_version, 2),
 +    DEFINE_PROP_STRING("model", USBHIDState, model),
@@ -389,10 +391,13 @@ diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
 +    .name          = TYPE_USB_TRACKPAD,
 +    .parent        = TYPE_USB_HID,
 +    .class_init    = usb_trackpad_class_initfn,
-     .secure        = true,
- };
- 
-@@ -874,6 +1061,7 @@
++    .secure        = true,
++};
++
+ static void usb_hid_register_types(void)
+ {
+     type_register_static(&usb_hid_type_info);
+@@ -874,6 +1063,7 @@
      usb_legacy_register("usb-mouse", "mouse", NULL);
      type_register_static(&usb_keyboard_info);
      usb_legacy_register("usb-kbd", "keyboard", NULL);
@@ -451,22 +456,82 @@ diff --git a/include/hw/input/hid.h b/include/hw/input/hid.h
 diff --git a/ui/gtk.c b/ui/gtk.c
 --- a/ui/gtk.c
 +++ b/ui/gtk.c
-@@ -100,6 +100,11 @@
+@@ -42,6 +42,7 @@
  
- #ifdef GDK_WINDOWING_X11
- #include "x_keymap.h"
-+#ifdef GDK_WINDOWING_X11
-+#include <gdk/gdkx.h>
-+#include <X11/Xatom.h>
-+#include <X11/extensions/XInput2.h>
-+#endif
+ #include "ui/console.h"
+ #include "ui/gtk.h"
++#include "hw/input/hid-trackpad.h"
+ #include <reims_vgpu.h>
+ #include "hw/pci/pci_device.h"
+ #include "hw/display/include/vmware_vga_dxvk_wsi.h"
+@@ -1265,6 +1266,61 @@
+     return TRUE;
+ }
  
- /* Gtk2 compat */
- #ifndef GDK_IS_X11_DISPLAY
-@@ -1252,6 +1257,44 @@
++/* Strip the standard GDK interface suffix; a pad's mouse and touchpad
++ * interfaces share the same base name. */
++static size_t gd_device_base_len(const char *name)
++{
++    static const char *const suffix[] = { " Mouse", " Touchpad", " Trackpad" };
++    size_t len = strlen(name);
++    int i;
++
++    for (i = 0; i < G_N_ELEMENTS(suffix); i++) {
++        size_t sl = strlen(suffix[i]);
++
++        if (len > sl && !strcmp(name + len - sl, suffix[i])) {
++            return len - sl;
++        }
++    }
++    return len;
++}
++
++/* True if a slave mouse is the pad's second interface: a touchpad with the
++ * same base name is present.  No vendor or product tables. */
++static bool gd_scroll_is_pad_mouse(GdkDevice *dev)
++{
++    const char *name = gdk_device_get_name(dev);
++    GdkSeat *seat;
++    GList *devices, *l;
++    size_t base;
++    bool found = false;
++
++    if (!name || gdk_device_get_source(dev) != GDK_SOURCE_MOUSE) {
++        return false;
++    }
++    base = gd_device_base_len(name);
++    seat = gdk_device_get_seat(dev);
++    if (!seat) {
++        return false;
++    }
++    devices = gdk_seat_get_slaves(seat, GDK_SEAT_CAPABILITY_ALL_POINTING);
++    for (l = devices; l; l = l->next) {
++        GdkDevice *d = l->data;
++        const char *dn;
++
++        if (d == dev || gdk_device_get_source(d) != GDK_SOURCE_TOUCHPAD) {
++            continue;
++        }
++        dn = gdk_device_get_name(d);
++        if (dn && gd_device_base_len(dn) == base &&
++            !strncmp(dn, name, base)) {
++            found = true;
++            break;
++        }
++    }
++    g_list_free(devices);
++    return found;
++}
++
+ static gboolean gd_scroll_event(GtkWidget *widget, GdkEventScroll *scroll,
+                                 void *opaque)
+ {
+@@ -1273,25 +1329,76 @@
+     InputButton btn_horizontal;
      bool has_vertical = false;
      bool has_horizontal = false;
- 
++    GdkScrollDirection dir;
++
 +    /* evdev owns the pad: master-pointer wheel clicks are the pad's
 +     * duplicated scroll, so drop everything except a real slave mouse. */
 +    {
@@ -483,20 +548,18 @@ diff --git a/ui/gtk.c b/ui/gtk.c
 +                    gestures_en);
 +        }
 +        if (!gestures_en) {
++            GdkDevice *src =
++                gdk_event_get_source_device((GdkEvent *)scroll);
 +            bool allow = false;
-+            if (scroll->device &&
-+                gdk_device_get_device_type(scroll->device) ==
-+                    GDK_DEVICE_TYPE_SLAVE &&
-+                gdk_device_get_source(scroll->device) == GDK_SOURCE_MOUSE) {
-+                const char *name = gdk_device_get_name(scroll->device);
-+                /* The pad's other interface shares its hardware name. */
-+                allow = !(name &&
-+                    (g_str_has_prefix(name, "DLL0945") ||
-+                     g_str_has_prefix(name, "ELAN") ||
-+                     g_str_has_prefix(name, "Apple")) &&
-+                    (g_str_has_suffix(name, "Mouse") ||
-+                     g_str_has_suffix(name, "Touchpad") ||
-+                     g_str_has_suffix(name, "Trackpad")));
++
++            /* The event device is the master pointer; the slave that
++             * produced it is the source device. */
++            if (src &&
++                gdk_device_get_device_type(src) == GDK_DEVICE_TYPE_SLAVE &&
++                gdk_device_get_source(src) == GDK_SOURCE_MOUSE) {
++                /* A real mouse passes; the pad's Mouse interface has a
++                 * Touchpad sibling with the same base name. */
++                allow = !gd_scroll_is_pad_mouse(src);
 +            }
 +            /* Pad scroll arrives on the master pointer; drop it. */
 +            if (!allow) {
@@ -504,50 +567,47 @@ diff --git a/ui/gtk.c b/ui/gtk.c
 +            }
 +        }
 +    }
+ 
+-    if (scroll->direction == GDK_SCROLL_UP) {
++    dir = scroll->direction;
++    if (hid_trackpad_apple_guest) {
++        /* macOS applies its natural-scrolling preference to the generic
++         * USB mouse too; flip only the mouse wheel, not the trackpad. */
++        if (dir == GDK_SCROLL_UP) {
++            dir = GDK_SCROLL_DOWN;
++        } else if (dir == GDK_SCROLL_DOWN) {
++            dir = GDK_SCROLL_UP;
++        }
++    }
 +
-     if (scroll->direction == GDK_SCROLL_UP) {
++    if (dir == GDK_SCROLL_UP) {
          btn_vertical = INPUT_BUTTON_WHEEL_UP;
          has_vertical = true;
-diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
---- a/hw/usb/dev-hid.c
-+++ b/hw/usb/dev-hid.c
-@@ -31,6 +31,8 @@
- #include "desc.h"
- #include "hw/usb/dev-hid-trackpad.h"
- #include "qapi/error.h"
-+#include "qapi/visitor.h"
-+#include "qapi/qapi-builtin-type-infos.h"
- #include "qemu/module.h"
- #include "qemu/timer.h"
- #include "hw/input/hid.h"
-@@ -1064,11 +1066,27 @@
-     DEFINE_PROP_BOOL("grab", USBHIDState, grab, false),
- };
+-    } else if (scroll->direction == GDK_SCROLL_DOWN) {
++    } else if (dir == GDK_SCROLL_DOWN) {
+         btn_vertical = INPUT_BUTTON_WHEEL_DOWN;
+         has_vertical = true;
+-    } else if (scroll->direction == GDK_SCROLL_LEFT) {
++    } else if (dir == GDK_SCROLL_LEFT) {
+         btn_horizontal = INPUT_BUTTON_WHEEL_LEFT;
+         has_horizontal = true;
+-    } else if (scroll->direction == GDK_SCROLL_RIGHT) {
++    } else if (dir == GDK_SCROLL_RIGHT) {
+         btn_horizontal = INPUT_BUTTON_WHEEL_RIGHT;
+         has_horizontal = true;
+-    } else if (scroll->direction == GDK_SCROLL_SMOOTH) {
++    } else if (dir == GDK_SCROLL_SMOOTH) {
+         gdouble delta_x, delta_y;
+         if (!gdk_event_get_scroll_deltas((GdkEvent *)scroll,
+                                          &delta_x, &delta_y)) {
+             return TRUE;
+         }
++        if (hid_trackpad_apple_guest) {
++            delta_y = -delta_y;
++        }
  
-+static void usb_trackpad_set_apple_gain_y(Object *obj, Visitor *v,
-+                                          const char *name, void *opaque,
-+                                          Error **errp)
-+{
-+    USBHIDState *us = USB_HID(obj);
-+    uint32_t value;
-+
-+    if (!visit_type_uint32(v, name, &value, errp)) {
-+        return;
-+    }
-+    hid_trackpad_evdev_set_apple_gain_y(&us->hid, (int)value);
-+}
-+
- static void usb_trackpad_class_initfn(ObjectClass *klass, const void *data)
- {
-     DeviceClass *dc = DEVICE_CLASS(klass);
-     USBDeviceClass *uc = USB_DEVICE_CLASS(klass);
- 
-+    object_class_property_add(klass, "apple-gain2-y", "uint32",
-+                              &uint32_type_info, NULL,
-+                              usb_trackpad_set_apple_gain_y, NULL, NULL);
-     uc->realize      = usb_trackpad_realize;
-     uc->product_desc = "QEMU USB Trackpad";
-     dc->vmsd         = &vmstate_usb_trackpad;
+         if (delta_y > 0) {
+             btn_vertical = INPUT_BUTTON_WHEEL_DOWN;
 diff --git a/ui/meson.build b/ui/meson.build
 --- a/ui/meson.build
 +++ b/ui/meson.build
