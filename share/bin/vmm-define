@@ -187,10 +187,7 @@ xml_get() {
         OVMF_CODE)  sed -n "s|.*<loader[^>]*>\([^<]*\)</loader>.*|\1|p" "$file" | head -1 ;;
         OVMF_VARS)  sed -n "s|.*<nvram template='\([^']*\)'.*|\1|p" "$file" | head -1 ;;
         OVMF_NVRAM) sed -n "s|.*<nvram[^>]*>\([^<]*\)</nvram>.*|\1|p" "$file" | head -1 ;;
-        NETWORK_TYPE) sed -n "s|.*<interface type='\([^']*\)'>.*|\1|p" "$file" | head -1 ;;
         MAC)        sed -n "s|.*<mac address='\([^']*\)'/>.*|\1|p" "$file" | head -1 ;;
-        NETWORK)    { sed -n "s|.*<source bridge='\([^']*\)'/>|\1|p" "$file";
-                      sed -n "s|.*<source network='\([^']*\)'/>|\1|p" "$file"; } | head -1 ;;
         DISK)       sed -n "s|.*<source file='\([^']*\)'/>|\1|p" "$file" | head -1 ;;
     esac
 }
@@ -200,7 +197,7 @@ xml_get() {
 # value nodes are rewritten, so devices and qemu:arg lines are preserved.
 sync_one() {
     local fn="$1" name uuid xml tmp live_uuid key cur st saved
-    unset TEMPLATE NAME UUID DISK NETWORK NETWORK_TYPE
+    unset TEMPLATE NAME UUID DISK
     "$fn" || die "$fn failed"
     name=${NAME:-}
     uuid=${UUID:-}
@@ -246,7 +243,7 @@ sync_one() {
     }
 
     for key in NAME MAXIMUMMEM CURRENTMEM VCPUS VCPU_CORES VCPU_THREADS EMULATOR OVMF_CODE OVMF_VARS \
-               OVMF_NVRAM NETWORK_TYPE NETWORK MAC DISK; do
+               OVMF_NVRAM MAC DISK; do
         [ "${PSTATE[$fn.$key]:-}" = active ] || continue
         cur=${!key:-}
         if [ -n "$cur" ]; then
@@ -261,12 +258,7 @@ sync_one() {
                 OVMF_CODE)  add_pair "$key" "s|<loader[^>]*>[^<]*</loader>|<loader readonly='yes' secure='yes' type='pflash' format='raw'>$cur</loader>|" ;;
                 OVMF_VARS)  add_pair "$key" "s|template='[^']*' |template='$cur' |" ;;
                 OVMF_NVRAM) add_pair "$key" "s|<nvram\\([^>]*\\)>[^<]*</nvram>|<nvram\\1>$cur</nvram>|" ;;
-                NETWORK_TYPE) add_pair "$key" "s|<interface type='[^']*'>|<interface type='$cur'>|" ;;
                 MAC)        add_pair "$key" "s|<mac address='[^']*'/>|<mac address='$cur'/>|" ;;
-                NETWORK) case "${NETWORK_TYPE:-}" in
-                    bridge) add_pair "$key" "s|<source bridge='[^']*'/>|<source bridge='$cur'/>|" ;;
-                    network) add_pair "$key" "s|<source network='[^']*'/>|<source network='$cur'/>|" ;;
-                esac ;;
                 DISK) case "$cur" in /*) ;; *) cur=$(abspath "$cur") ;; esac
                       add_pair "$key" "s|<source file='[^']*'/>|<source file='$cur'/>|" ;;
             esac
@@ -287,33 +279,6 @@ sync_one() {
     if [ -n "${VCPU_CORES:-}" ] && [ -n "${VCPU_THREADS:-}" ] &&
        ! grep -q '<topology ' "$tmp"; then
         sed -i "s|<cpu mode='host-passthrough' check='none' migratable='on'/>|<cpu mode='host-passthrough' check='none' migratable='on'>\n    <topology sockets='1' dies='1' clusters='1' cores='$VCPU_CORES' threads='$VCPU_THREADS'/>\n  </cpu>|" "$tmp"
-    fi
-
-    # The NIC source child exists only for bridge/network profiles.  Insert or
-    # remove it here so one template works for user, bridge and network modes.
-    if [ "${PSTATE[$fn.NETWORK_TYPE]:-}" = active ] && [ -n "${NETWORK_TYPE:-}" ]; then
-        case "${NETWORK_TYPE:-}" in
-            user)
-                sed -i "/<source bridge=/d; /<source network=/d" "$tmp"
-                ;;
-            bridge|network)
-                # passt is a user-mode backend; it is invalid for a bridged
-                # interface and makes virsh define reject the whole domain.
-                sed -i "/<backend type=/d" "$tmp"
-                if [ -n "${NETWORK:-}" ]; then
-                    if grep -q "<source ${NETWORK_TYPE}=" "$tmp"; then
-                        sed -i "s|<source ${NETWORK_TYPE}='[^']*'/>|<source ${NETWORK_TYPE}='$NETWORK'/>|" "$tmp"
-                    else
-                        sed -i "s|<interface type='[^']*'>|<interface type='$NETWORK_TYPE'>\n      <source ${NETWORK_TYPE}='$NETWORK'/>|" "$tmp"
-                    fi
-                    if [ "$NETWORK_TYPE" = bridge ]; then
-                        sed -i "/<source network=/d" "$tmp"
-                    else
-                        sed -i "/<source bridge=/d" "$tmp"
-                    fi
-                fi
-                ;;
-        esac
     fi
 
     if ! cmp -s "$xml" "$tmp"; then
@@ -408,11 +373,6 @@ render_one() {
             NAME) val=${NAME:-} ;;
             DISK) val=${DISK:-} ;;
             MAC) val=${MAC:-} ;;
-            NETWORK) val=${NETWORK:-default} ;;
-            NETWORK_TYPE) val=${NETWORK_TYPE:-network} ;;
-            NETWORK_ATTR) if [ "${NETWORK_TYPE:-network}" = bridge ]; then
-                val=bridge
-            else val=network; fi ;;
             *) if [ -n "${!tok+x}" ]; then val=${!tok}; else continue; fi ;;
         esac
         if [ -z "$val" ]; then
@@ -424,20 +384,14 @@ render_one() {
     done
     fi
 
-    local keep_disk=1 keep_nic_source=0
+    local keep_disk=1
     [ -z "${DISK:-}" ] && keep_disk=0
-    case "${NETWORK_TYPE:-}" in
-        bridge|network) [ -n "${NETWORK:-}" ] && keep_nic_source=1 ;;
-    esac
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
             '#DISK_BEGIN') [ "$keep_disk" = 0 ] && skip_disk=1 || skip_disk=0; continue ;;
             '#DISK_END')   skip_disk=0; continue ;;
-            '#NIC_SOURCE_BEGIN') [ "$keep_nic_source" = 0 ] && skip_nic=1 || skip_nic=0; continue ;;
-            '#NIC_SOURCE_END')   skip_nic=0; continue ;;
         esac
         [ "${skip_disk:-0}" = 1 ] && continue
-        [ "${skip_nic:-0}" = 1 ] && continue
         case "$line" in
             *'@MAC@'*) [ -z "${MAC:-}" ] && continue ;;
         esac

@@ -131,14 +131,14 @@
     </controller>
     <controller type='virtio-serial' index='0'>
     </controller>
-    <controller type='sata' index='0'>
-    </controller>
-    <interface type='@NETWORK_TYPE@'>
+    <interface type='user'>
       <mac address='@MAC@'/>
-#NIC_SOURCE_BEGIN
-      <source @NETWORK_ATTR@='@NETWORK@'/>
-#NIC_SOURCE_END
+      <portForward proto='tcp'>
+        <range start='2222' to='22'/>
+      </portForward>
+      <target dev='tap-cachyos'/>
       <model type='virtio'/>
+      <backend type='passt'/>
     </interface>
     <serial type='pty'>
       <target type='isa-serial' port='0'>
@@ -152,8 +152,6 @@
       <target type='virtio' name='com.redhat.spice.0'/>
     </channel>
     <input type='keyboard' bus='virtio'>
-    </input>
-    <input type='tablet' bus='usb'>
     </input>
     <graphics type='spice'>
       <listen type='none'/>
@@ -199,8 +197,6 @@
     <qemu:arg value='virtio-vga-gl.hostmem=@HOSTMEM@'/>
     <qemu:arg value='-global'/>
     <qemu:arg value='virtio-vga-gl.max_hostmem=@MAX_HOSTMEM@'/>
-    <qemu:env name='DISPLAY' value=':0'/>
-    <qemu:env name='XDG_RUNTIME_DIR' value='/run/user/1000'/>
   </qemu:commandline>
 </domain>
 

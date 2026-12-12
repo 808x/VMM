@@ -50,13 +50,17 @@ export XAUTHORITY="${XAUTHORITY:-/home/$owner/.Xauthority}"
 export GDK_BACKEND=x11
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+export PIPEWIRE_RUNTIME_DIR="${PIPEWIRE_RUNTIME_DIR:-$XDG_RUNTIME_DIR}"
+# Reims diagnostics are internal defaults, not per-domain knobs.
+export REIMS_VGPU_LOG="${REIMS_VGPU_LOG:-warn}"
+export REIMS_VGPU_WINDOW_CAPTURE="${REIMS_VGPU_WINDOW_CAPTURE:-0}"
 [ "${VMM_EMBED_SHIM:-1}" = 1 ] && export VIRTMGR_HIDE_WINDOW=1
 
 # ---- host touchpad -> guest PTP bridge --------------------------------
-# GDK gesture synthesis is the default: the host recognizes swipe/pinch and
-# QEMU expands it into contacts for the paravirtual trackpad.  The raw evdev
-# helper is opt-in with VMM_TOUCH_SOURCE=evdev (or VMM_TOUCH_HELPER=1).
+# Native evdev is the default; VMM_TOUCH_SOURCE=gdk (or VMM_TOUCH_HELPER=0)
+# forces the GDK gesture path.
 have_trackpad=0
+apple_trackpad=0
 guest_name=""
 qmp_path=""
 prev=""
@@ -64,7 +68,10 @@ for a in "$@"; do
     case "$a" in
         *usb-trackpad*|*usb-tablet*trackpad=ptp*|*usb-tablet*trackpad=apple*|\
         usb-tablet.trackpad=ptp|usb-tablet.trackpad=apple)
-            have_trackpad=1 ;;
+            have_trackpad=1
+            case "$a" in
+                *model=apple*|*trackpad=apple*) apple_trackpad=1 ;;
+            esac ;;
     esac
     if [ "$prev" = "-name" ]; then
         case "$a" in guest=*) guest_name=${a#guest=}; guest_name=${guest_name%%,*} ;; esac
@@ -76,6 +83,51 @@ for a in "$@"; do
     fi
     prev=$a
 done
+
+# The Apple trackpad is the sole pointer; keep the proven clamp behavior.
+if [ "$apple_trackpad" = 1 ]; then
+    export VMM_TOUCH_SINGLE="${VMM_TOUCH_SINGLE:-1}"
+    export VMM_TOUCH_SOFTCLIP="${VMM_TOUCH_SOFTCLIP:-0}"
+fi
+
+# Console viewport size written by virt-manager; seed the video device's
+# initial mode so the guest does not boot at 640x480 and then resize.
+console_w=0
+console_h=0
+if [ -n "$guest_name" ] && [ -r "$PREFIX/state/console-$guest_name.size" ]; then
+    IFS=x read -r console_w console_h < "$PREFIX/state/console-$guest_name.size" || true
+    case "$console_w" in ''|*[!0-9]*) console_w=0 ;; esac
+    case "$console_h" in ''|*[!0-9]*) console_h=0 ;; esac
+fi
+if [ "$console_w" -gt 1 ] && [ "$console_h" -gt 1 ]; then
+    echo "vmm-qemu: console mode ${console_w}x${console_h}" >&2
+    args=()
+    for a in "$@"; do
+        case "$a" in
+            vmvga|vmvga,*)
+                case "$a" in
+                    *disp-width=*) ;;
+                    *) a="$a,disp-width=$console_w,disp-height=$console_h" ;;
+                esac
+                ;;
+            reims-graphics-pci|reims-graphics-pci,*)
+                case "$a" in
+                    *resolution=*) ;;
+                    *) a="$a,resolution=${console_w}x${console_h}" ;;
+                esac
+                ;;
+        esac
+        args+=("$a")
+    done
+    set -- "${args[@]}"
+    case " $* " in
+        *virtio-vga-gl.xres=*) ;;
+        *virtio-vga-gl*)
+            set -- "$@" -global "virtio-vga-gl.xres=$console_w" \
+                            -global "virtio-vga-gl.yres=$console_h"
+            ;;
+    esac
+fi
 
 # Pick a host pad with absolute MT contact axes; prefer a named touchpad.
 find_touchpad() {

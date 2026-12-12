@@ -19,16 +19,14 @@
 
 # [global]
 QEMU_GTK_REFRESH_RATE=60
+# Host GPU pin for Reims/DXVK, e.g. 8086:9a60; unset for auto.
+#MESA_VK_DEVICE_SELECT=8086:9a60
 #VK_DRIVER_FILES=/usr/share/vulkan/icd.d/your_driver.json
 
 # Host paths: override with VMM_NVRAM when the tree moves.
 NVRAM_DIR="${VMM_NVRAM:-/var/lib/libvirt/qemu/nvram}"
 
-# Libvirt network for the guest NIC.  Empty means no network interface;
-# unset defaults to libvirt's "default" network when it is active.
-# Optional network overrides; each VM function applies them.
-NETWORK_DEFAULT="${VMM_NETWORK:-}"
-NETWORK_TYPE_DEFAULT="${VMM_NETWORK_TYPE:-user}"
+# User-mode passt networking; one tap per VM, SSH forwarded on CachyOS.
 
 # One function per VM.  This order is the render order.
 VMS=(vm_macos vm_cachyos vm_windows)
@@ -50,8 +48,7 @@ vm_macos() {
     INSTALLER="/var/lib/libvirt/images/macOS/Recovery.img"
     REIMS_ROM="$PREFIX/share/firmware/ReimsGraphics.rom"
     RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-    DISPLAY_VALUE="${DISPLAY:-:0}"
-    MAC="52:54:00:00:00:01"
+    MAC="52:54:00:00:00:02"
 }
 
 vm_cachyos() {
@@ -62,9 +59,7 @@ vm_cachyos() {
     OVMF_VARS="$PREFIX/share/firmware/OVMF/OVMF_VARS_4M.ms.fd"
     OVMF_NVRAM="$NVRAM_DIR/CachyOS_VARS.fd"
     EMULATOR="$PREFIX/bin/vmm-qemu"
-    NETWORK="$NETWORK_DEFAULT"
-    NETWORK_TYPE="$NETWORK_TYPE_DEFAULT"
-    MAC="52:54:00:00:00:01"
+    MAC="52:54:00:00:00:03"
     #DISK="/path/to/CachyOS.qcow2"
     VCPUS="$VCPUS_SHARED"
     VCPU_CORES="$VMM_CORES"
@@ -83,8 +78,6 @@ vm_windows() {
     OVMF_VARS="$PREFIX/share/firmware/OVMF/OVMF_VARS_4M.ms.fd"
     OVMF_NVRAM="$NVRAM_DIR/Windows_VARS.fd"
     EMULATOR="$PREFIX/bin/vmm-qemu"
-    NETWORK="$NETWORK_DEFAULT"
-    NETWORK_TYPE="$NETWORK_TYPE_DEFAULT"
     MAC="52:54:00:00:00:01"
     #DISK="/path/to/Windows 11.qcow2"
     VCPUS="$VCPUS_SHARED"
