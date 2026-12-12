@@ -1,7 +1,7 @@
 # VMM_PAGE: qemu
 # VMM_FLAG: gtk-reims
 # VMM_NAME: GTK Vulkan surface presentation hooks
-# VMM_DESC: Draw reims frames into QEMU's GTK widget; skip EGL readback for that console.
+# VMM_DESC: Draw Reims frames into the QEMU GTK widget without EGL readback
 # VMM_TICK: no
 # VMM_DEPS: reims
 

@@ -1,7 +1,7 @@
 # VMM_PAGE: qemu
-# VMM_FLAG: kbdprofile
+# VMM_FLAG: macos-kbd
 # VMM_NAME: macOS keyboard profile
-# VMM_DESC: usb-kbd profile=macos: swap Ctrl/Cmd, PrintScreen to Cmd+Shift+3, Delete to Cmd+Backspace.
+# VMM_DESC: Give usb-kbd a macOS profile (swap Ctrl/Cmd, fix PrintScreen/Delete)
 # VMM_TICK: no
 # VMM_DEPS: -
 # VMM_MODULES: patches/qemu/modules

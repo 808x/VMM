@@ -1,7 +1,7 @@
 # VMM_PAGE: virt-manager
 # VMM_FLAG: console-size
 # VMM_NAME: Console size to video mode
-# VMM_DESC: Feed the virt-manager console viewport size to the video device at VM start.
+# VMM_DESC: Match the guest video mode to the virt-manager console size at VM start
 # VMM_TICK: yes
 --- a/virtManager/details/console.py
 +++ b/virtManager/details/console.py

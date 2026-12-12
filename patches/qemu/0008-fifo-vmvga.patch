@@ -1,7 +1,7 @@
 # VMM_PAGE: qemu
 # VMM_FLAG: fifo-vmvga
 # VMM_NAME: vmvga + DXVK scanout integration
-# VMM_DESC: Host-side DXVK scanout readback and damage guards for Windows vmvga guests.
+# VMM_DESC: Host-side DXVK scanout readback and damage tracking for Windows vmvga guests
 # VMM_TICK: no
 # VMM_DEPS: -
 

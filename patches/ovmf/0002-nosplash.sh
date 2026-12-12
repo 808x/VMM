@@ -1,8 +1,8 @@
 #!/bin/bash
 # VMM_PAGE: ovmf
 # VMM_FLAG: nosplash
-# VMM_NAME: Blank TianoCore splash
-# VMM_DESC: Replace the logo with a blank image.
+# VMM_NAME: Blank UEFI splash
+# VMM_DESC: Replace the firmware logo with a blank image
 # VMM_TICK: yes
 set -eu
 TREE="${1:?usage: nosplash.sh EDK2_SRC}"

@@ -60,7 +60,6 @@ export REIMS_VGPU_WINDOW_CAPTURE="${REIMS_VGPU_WINDOW_CAPTURE:-0}"
 # Native evdev is the default; VMM_TOUCH_SOURCE=gdk (or VMM_TOUCH_HELPER=0)
 # forces the GDK gesture path.
 have_trackpad=0
-apple_trackpad=0
 guest_name=""
 qmp_path=""
 prev=""
@@ -68,10 +67,7 @@ for a in "$@"; do
     case "$a" in
         *usb-trackpad*|*usb-tablet*trackpad=ptp*|*usb-tablet*trackpad=apple*|\
         usb-tablet.trackpad=ptp|usb-tablet.trackpad=apple)
-            have_trackpad=1
-            case "$a" in
-                *model=apple*|*trackpad=apple*) apple_trackpad=1 ;;
-            esac ;;
+            have_trackpad=1 ;;
     esac
     if [ "$prev" = "-name" ]; then
         case "$a" in guest=*) guest_name=${a#guest=}; guest_name=${guest_name%%,*} ;; esac
@@ -83,12 +79,6 @@ for a in "$@"; do
     fi
     prev=$a
 done
-
-# The Apple trackpad is the sole pointer; keep the proven clamp behavior.
-if [ "$apple_trackpad" = 1 ]; then
-    export VMM_TOUCH_SINGLE="${VMM_TOUCH_SINGLE:-1}"
-    export VMM_TOUCH_SOFTCLIP="${VMM_TOUCH_SOFTCLIP:-0}"
-fi
 
 # Console viewport size written by virt-manager; seed the video device's
 # initial mode so the guest does not boot at 640x480 and then resize.

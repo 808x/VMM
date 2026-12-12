@@ -1,7 +1,7 @@
 # VMM_PAGE: qemu
 # VMM_FLAG: reims
-# VMM_NAME: reims-vgpu-pci device support
-# VMM_DESC: reims virtual GPU device for accelerated macOS guests via Vulkan
+# VMM_NAME: Reims virtual GPU (PCI)
+# VMM_DESC: Vulkan-backed virtual GPU for accelerated macOS guests
 # VMM_TICK: no
 # VMM_DEPS: -
 # VMM_MODULES: patches/reims/modules

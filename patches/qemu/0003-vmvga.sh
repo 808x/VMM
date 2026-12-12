@@ -2,7 +2,7 @@
 # VMM_PAGE: qemu
 # VMM_FLAG: vmvga
 # VMM_NAME: VMware SVGA 3D support
-# VMM_DESC: vmvga overlay for host-driven 3D in guests.
+# VMM_DESC: VMware SVGA overlay for host-driven 3D in guests
 # VMM_TICK: yes
 # VMM_SOURCE: vmvga
 set -eu

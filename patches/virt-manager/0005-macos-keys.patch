@@ -1,7 +1,7 @@
 # VMM_PAGE: virt-manager
 # VMM_FLAG: macos-keys
-# VMM_NAME: macOS keyboard profile menu
-# VMM_DESC: usb-kbd profile=macos Send Keys menu and shutdown/restart key actions.
+# VMM_NAME: macOS Send Keys menu
+# VMM_DESC: Send macOS shortcuts and shutdown/restart keys to a usb-kbd with profile=macos
 # VMM_DEPS: -
 # VMM_TICK: no
 # VMM_INSTALL: modules/macos_keys.py:virtManager

@@ -1,7 +1,7 @@
 # VMM_PAGE: qemu
 # VMM_FLAG: vmvga-res
 # VMM_NAME: Host-driven guest resolution
-# VMM_DESC: Resize the guest display from the host over vmport.
+# VMM_DESC: Resize the guest display from the host through the VMware port
 # VMM_DEPS: vmvga
 # VMM_TICK: yes
 --- a/hw/display/vmware_vga.c

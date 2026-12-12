@@ -22,6 +22,7 @@ struct HIDTrackpadEvdev {
     int fd;
     bool grab;
     bool single;
+    bool softclip;
     bool session;
     int x_min, x_max;
     int y_min, y_max;
@@ -333,16 +334,11 @@ static void evdev_apply_centroid_clip(HIDState *hs)
 {
     HIDTrackpadState *tp = hs->tp;
     HIDTrackpadEvdev *e = tp->evdev;
-    static int softclip = -1;
     int nactive = evdev_active_slots(tp);
     int ntarget = MAX(nactive, e->count_peak);
     int axis;
 
-    if (softclip < 0) {
-        const char *v = g_getenv("VMM_TOUCH_SOFTCLIP");
-        softclip = v ? atoi(v) != 0 : 1;
-    }
-    if (!softclip || ntarget < 3) {
+    if (!e->softclip || ntarget < 3) {
         return;
     }
     for (axis = 0; axis < 2; axis++) {
@@ -762,6 +758,7 @@ int hid_trackpad_evdev_open(HIDState *hs, const char *path, bool grab,
     HIDTrackpadEvdev *e;
     struct input_event ev[64];
     const char *single = g_getenv("VMM_TOUCH_SINGLE");
+    const char *softclip = g_getenv("VMM_TOUCH_SOFTCLIP");
     const char *gain3 = g_getenv("VMM_TOUCH_GAIN3");
     const char *gain3p = g_getenv("VMM_TOUCH_GAIN3_PTP");
     const char *lift_grace = g_getenv("VMM_TOUCH_LIFT_GRACE_FRAMES");
@@ -788,7 +785,10 @@ int hid_trackpad_evdev_open(HIDState *hs, const char *path, bool grab,
         ioctl(fd, EVIOCSCLOCKID, &clk);
     }
     e->grab = grab;
-    e->single = single ? atoi(single) != 0 : grab;
+    /* Apple's pad is the sole pointer; PTP keeps the tablet unless grabbed. */
+    e->single = single ? atoi(single) != 0 : (grab || tp->apple_mode);
+    /* Apple clamps the centroid; PTP keeps the exponential soft clip. */
+    e->softclip = softclip ? atoi(softclip) != 0 : !tp->apple_mode;
     /* Percent gain for 3+ finger motion; default 2.50x, minimum 1.00x. */
     e->gain3 = gain3 ? MAX(100, atoi(gain3)) : 250;
     e->lift_grace = lift_grace ? MAX(0, atoi(lift_grace)) : 2;
