@@ -473,6 +473,19 @@ unit_deps() {
 
 patch_rel()  { unit_row patch "${1:-}" "${2:-}" path; }
 
+# New files owned by a patch live in <patchdir>/modules/<stem>/<tree path>,
+# or wherever the patch's VMM_MODULES header points.
+patch_modules_dir() {
+    local rel="$1" hdr stem
+    hdr=$(header_field "$ROOT/$rel" VMM_MODULES 2>/dev/null || true)
+    if [ -n "$hdr" ]; then
+        printf '%s\n' "$hdr"
+        return
+    fi
+    stem=$(basename "$rel"); stem="${stem%.patch}"
+    printf '%s/modules/%s\n' "$(dirname "$rel")" "$stem"
+}
+
 # The full graph: one unit per line, page:flag, dependencies first.  Cross-page
 # patch units appear here (e.g. reims:gtk-reims under vendor:reims) but the
 # executor never applies them to the tree of the page that pulled them in.
@@ -682,10 +695,15 @@ vendor_artifact() {
 # Hash a resolved patch set: the same key for a tree stamp or a vendor cache.
 patchset_hash() {
     local eng="$1"; shift
-    local g rel
+    local g rel moddir
     for g in "$@"; do
         rel=$(patch_rel "$eng" "$g") || die "$eng/$g: unknown patch"
         printf '%s %s\n' "$g" "$(md5sum "$ROOT/$rel" | cut -d" " -f1)"
+        moddir="$ROOT/$(patch_modules_dir "$rel")"
+        if [ -d "$moddir" ]; then
+            ( cd "$moddir" && find . -type f -print0 | LC_ALL=C sort -z |
+                xargs -0 -r md5sum )
+        fi
     done | LC_ALL=C sort | md5sum | cut -d" " -f1
 }
 
@@ -719,7 +737,7 @@ patch_apply_file() {
 patch_apply() {
     local eng="${1:-}" tree="${2:-}"; shift 2 || true
     local -a flags=()
-    local g rel file skey src
+    local g rel file skey src moddir
     while IFS= read -r g; do
         [ -n "$g" ] && flags+=("$g")
     done < <(patch_resolve "$eng" "$@")
@@ -760,6 +778,11 @@ patch_apply() {
                     patch_apply_file "$tree" "$file" ||
                         die "$eng/$g: failed to apply $rel"
                     note "applied $eng/$g"
+                fi
+                moddir="$ROOT/$(patch_modules_dir "$rel")"
+                if [ -d "$moddir" ]; then
+                    cp -a "$moddir/." "$tree/"
+                    note "installed $(basename "$moddir") modules"
                 fi
                 ;;
             *.sh)
@@ -1231,6 +1254,8 @@ do_qemu() {
     local stage="$VMM_BUILD/dxvk"
     local qbuild="$VMM_BUILD/qemu-build"
     local qreal
+    # A new upstream lock has no checkout yet; source_reset fills it.
+    mkdir -p "$qsrc"
     qreal="$(cd "$qsrc" && pwd)"
 
     mkdir -p "$VMM_BUILD" "$vprefix" "$VMM_PREFIX"
@@ -1427,7 +1452,7 @@ do_ovmf() {
 }
 
 build_engine() {
-    local eng="${1:-}" patches="${2:-}" stamp wanted g rel lock
+    local eng="${1:-}" patches="${2:-}" stamp wanted g rel lock moddir
     : "${VMM_PREFIX:?VMM_PREFIX is not set}"
     stamp="$VMM_PREFIX/.vmm-build-$eng"
 
@@ -1447,6 +1472,12 @@ build_engine() {
     for g in $(patch_resolve "$eng" "$patches"); do
         rel=$(patch_rel "$eng" "$g")
         [ -f "$ROOT/$rel" ] && wanted="$wanted $(md5sum "$ROOT/$rel" | cut -d' ' -f1)"
+        moddir="$ROOT/$(patch_modules_dir "$rel")"
+        if [ -d "$moddir" ]; then
+            wanted="$wanted $(cd "$moddir" && find . -type f -print0 |
+                LC_ALL=C sort -z | xargs -0 -r md5sum | md5sum |
+                cut -d' ' -f1)"
+        fi
     done
     wanted=$(printf '%s' "$wanted" | md5sum | cut -d' ' -f1)
 
