@@ -114,11 +114,6 @@ static void evdev_reset_slots(HIDState *hs)
     HIDTrackpadState *tp = hs->tp;
     int i;
 
-    if (tp->evdev) {
-        memset(tp->evdev->lift_hold, 0, sizeof(tp->evdev->lift_hold));
-        memset(tp->evdev->have_raw_x, 0, sizeof(tp->evdev->have_raw_x));
-        memset(tp->evdev->have_raw_y, 0, sizeof(tp->evdev->have_raw_y));
-    }
     for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
         tp->slot[i].active = false;
         tp->slot[i].just_lifted = false;
@@ -137,6 +132,34 @@ static int evdev_active_slots(HIDTrackpadState *tp)
         }
     }
     return n;
+}
+
+static void evdev_forget_gesture(HIDTrackpadEvdev *e)
+{
+    e->count_peak = e->count_hold = 0;
+    e->gain_cur_x = e->gain_cur_y = 100;
+    e->rem_x = e->rem_y = 0;
+    e->cinit[0] = e->cinit[1] = false;
+    e->in_gesture = false;
+    e->prev_cx = e->prev_cy = 0;
+    e->cvirt_x = e->cvirt_y = 0;
+    e->canchor_x_valid = e->canchor_y_valid = false;
+}
+
+static int evdev_axis_mean(const HIDTrackpadState *tp, const int *pos,
+                           const bool *have, int *cnt_out)
+{
+    long sum = 0;
+    int cnt = 0, i;
+
+    for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
+        if (hid_trackpad_slot_live(&tp->slot[i]) && have[i]) {
+            sum += pos[i];
+            cnt++;
+        }
+    }
+    *cnt_out = cnt;
+    return cnt ? (int)(sum / cnt) : 0;
 }
 
 /* Exponential approach to the edge from an anchor; slope 1 at anchor. */
@@ -191,21 +214,14 @@ static void evdev_apply_axis(HIDTrackpadEvdev *e, HIDTrackpadState *tp,
         if (nactive == 0) {
             *cvalid = false;
         } else if (!*cvalid) {
-            long sum = 0;
-            int cnt = 0, i;
+            int cnt;
+            int mean = evdev_axis_mean(tp,
+                                       is_x ? e->raw_x : e->raw_y,
+                                       is_x ? e->have_raw_x : e->have_raw_y,
+                                       &cnt);
 
-            for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
-                bool have_i = is_x ? e->have_raw_x[i] : e->have_raw_y[i];
-
-                if (!tp->slot[i].active || tp->slot[i].just_lifted ||
-                    !have_i) {
-                    continue;
-                }
-                sum += is_x ? e->raw_x[i] : e->raw_y[i];
-                cnt++;
-            }
             if (cnt > 0) {
-                *canchor = (int)(sum / cnt);
+                *canchor = mean;
                 *cvalid = true;
             }
         }
@@ -246,19 +262,12 @@ static void evdev_update_virtual(HIDState *hs)
         int *rem = is_x ? &e->rem_x : &e->rem_y;
         int *prev_c = is_x ? &e->prev_cx : &e->prev_cy;
         int *cvirt = is_x ? &e->cvirt_x : &e->cvirt_y;
-        long sum = 0;
-        int cnt = 0, i, c, delta, step;
+        int cnt, i, c, delta, step;
 
-        for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
-            if (tp->slot[i].active && !tp->slot[i].just_lifted && have[i]) {
-                sum += raw[i];
-                cnt++;
-            }
-        }
+        c = evdev_axis_mean(tp, raw, have, &cnt);
         if (cnt == 0) {
             continue;
         }
-        c = (int)(sum / cnt);
         if (!e->cinit[axis] || target > *cur) {
             *cur = target;
         } else {
@@ -302,9 +311,8 @@ static void evdev_update_virtual(HIDState *hs)
 
 /* Expire held lifts; true if one tipped off.  Time based: the keep-alive
  * can be postponed indefinitely by a pad that reports faster than 8 ms. */
-bool hid_trackpad_evdev_expire_lifts(HIDState *hs)
+bool hid_trackpad_evdev_expire_lifts(HIDTrackpadState *tp)
 {
-    HIDTrackpadState *tp = hs && hs->tp ? hs->tp : NULL;
     HIDTrackpadEvdev *e = tp ? tp->evdev : NULL;
     bool expired = false;
     int64_t now;
@@ -345,22 +353,13 @@ static void evdev_apply_centroid_clip(HIDState *hs)
         bool is_x = axis == 0;
         int *virt = is_x ? e->virt_x : e->virt_y;
         bool *have = is_x ? e->have_raw_x : e->have_raw_y;
-        int anchor_v = is_x
-                       ? (e->canchor_x_valid ? e->canchor_x : 0)
-                       : (e->canchor_y_valid ? e->canchor_y : 0);
-        long sum = 0;
-        int cnt = 0, i, c, c_clip;
+        int anchor_v = is_x ? e->canchor_x : e->canchor_y;
+        int cnt, i, c, c_clip;
 
-        for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
-            if (tp->slot[i].active && !tp->slot[i].just_lifted && have[i]) {
-                sum += virt[i];
-                cnt++;
-            }
-        }
+        c = evdev_axis_mean(tp, virt, have, &cnt);
         if (cnt == 0) {
             continue;
         }
-        c = (int)(sum / cnt);
         if ((is_x && !e->canchor_x_valid) ||
             (!is_x && !e->canchor_y_valid)) {
             anchor_v = c;
@@ -386,7 +385,7 @@ static void evdev_sync(HIDState *hs)
     int active;
 
     /* Frames arriving faster than the keep-alive must still expire holds. */
-    hid_trackpad_evdev_expire_lifts(hs);
+    hid_trackpad_evdev_expire_lifts(tp);
     active = evdev_active_slots(tp);
     if (hold_frames < 0) {
         const char *v = g_getenv("VMM_TOUCH_COUNT_HOLD");
@@ -412,8 +411,7 @@ static void evdev_sync(HIDState *hs)
         int live = 0, i;
 
         for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
-            if (tp->slot[i].active && !tp->slot[i].just_lifted &&
-                e->lift_hold[i] == 0) {
+            if (hid_trackpad_slot_live(&tp->slot[i]) && e->lift_hold[i] == 0) {
                 live++;
             }
         }
@@ -421,7 +419,7 @@ static void evdev_sync(HIDState *hs)
             for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
                 if (e->lift_hold[i] > 0) {
                     e->lift_hold[i] = 0;
-                    if (tp->slot[i].active && !tp->slot[i].just_lifted) {
+                    if (hid_trackpad_slot_live(&tp->slot[i])) {
                         tp->slot[i].just_lifted = true;
                         tp->pending = true;
                     }
@@ -433,28 +431,11 @@ static void evdev_sync(HIDState *hs)
     /* Gesture over: once fewer than two contacts remain live, drop every
      * carried gain/anchor/latch so the next gesture cannot be blocked or
      * mis-oriented by the previous one. */
-    {
-        int live = 0, i;
-
-        for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
-            if (tp->slot[i].active && !tp->slot[i].just_lifted) {
-                live++;
-            }
-        }
-        if (live >= 2) {
-            e->in_gesture = true;
-        } else if (e->in_gesture) {
-            e->in_gesture = false;
-            e->count_peak = 0;
-            e->count_hold = 0;
-            e->gain_cur_x = e->gain_cur_y = 100;
-            e->rem_x = e->rem_y = 0;
-            e->cinit[0] = e->cinit[1] = false;
-            e->prev_cx = e->prev_cy = 0;
-            e->cvirt_x = e->cvirt_y = 0;
-            e->canchor_x_valid = e->canchor_y_valid = false;
-            tp->apple_y_3plus = false;
-        }
+    if (evdev_active_slots(tp) >= 2) {
+        e->in_gesture = true;
+    } else if (e->in_gesture) {
+        evdev_forget_gesture(e);
+        tp->apple_y_3plus = false;
     }
 
     /* A held flap is a ghost contact.  Translate it with the live
@@ -464,7 +445,7 @@ static void evdev_sync(HIDState *hs)
         int live = 0, held = 0, i, lcx = 0, lcy = 0;
 
         for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
-            if (tp->slot[i].active && !tp->slot[i].just_lifted) {
+            if (hid_trackpad_slot_live(&tp->slot[i])) {
                 if (e->lift_hold[i] == 0 &&
                     e->have_raw_x[i] && e->have_raw_y[i]) {
                     lcx += e->raw_x[i];
@@ -483,7 +464,7 @@ static void evdev_sync(HIDState *hs)
                 int dy = lcy - e->held_ref_y;
 
                 for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
-                    if (tp->slot[i].active && !tp->slot[i].just_lifted &&
+                    if (hid_trackpad_slot_live(&tp->slot[i]) &&
                         e->lift_hold[i] > 0) {
                         e->raw_x[i] = MAX(0, MIN(0x7fff, e->raw_x[i] + dx));
                         e->raw_y[i] = MAX(0, MIN(0x7fff, e->raw_y[i] + dy));
@@ -547,16 +528,9 @@ static void evdev_resync(HIDState *hs)
         return;
     }
     evdev_mt_slots(e->fd, ABS_MT_TOOL_TYPE, tools, HID_TRACKPAD_SLOTS);
-    e->count_peak = e->count_hold = 0;
     memset(e->lift_hold, 0, sizeof(e->lift_hold));
-    e->gain_cur_x = e->gain_cur_y = 100;
-    e->cinit[0] = e->cinit[1] = false;
-    e->in_gesture = false;
-    e->prev_cx = e->prev_cy = 0;
-    e->cvirt_x = e->cvirt_y = 0;
-    e->canchor_x_valid = e->canchor_y_valid = false;
+    evdev_forget_gesture(e);
     e->session = false;
-    e->rem_x = e->rem_y = 0;
     e->held_ref_valid = false;
     tp->frame_us = 0;
     for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
@@ -635,26 +609,13 @@ static void hid_trackpad_evdev_read(void *opaque)
                     break;
                 }
                 if (ev[i].value >= 0) {
-                    int j, live = 0;
+                    int j;
 
-                    for (j = 0; j < HID_TRACKPAD_SLOTS; j++) {
-                        if (tp->slot[j].active && !tp->slot[j].just_lifted) {
-                            live++;
-                        }
-                    }
-                    if (live == 0) {
+                    if (evdev_active_slots(tp) == 0) {
                         /* Fresh gesture: do not inherit the previous
                          * gesture's gain peak, remainder or clip anchor.
                          * Quick-succession 2F spread needs this. */
-                        e->count_peak = 0;
-                        e->count_hold = 0;
-                        e->gain_cur_x = e->gain_cur_y = 100;
-                        e->rem_x = e->rem_y = 0;
-                        e->cinit[0] = e->cinit[1] = false;
-                        e->in_gesture = false;
-                        e->prev_cx = e->prev_cy = 0;
-                        e->cvirt_x = e->cvirt_y = 0;
-                        e->canchor_x_valid = e->canchor_y_valid = false;
+                        evdev_forget_gesture(e);
                         tp->apple_y_3plus = false;
                         e->held_ref_valid = false;
                     }
@@ -675,8 +636,7 @@ static void hid_trackpad_evdev_read(void *opaque)
                     if (e->lift_grace > 0) {
                         for (j = 0; j < HID_TRACKPAD_SLOTS; j++) {
                             if (j != e->cur_slot && e->lift_hold[j] > 0 &&
-                                tp->slot[j].active &&
-                                !tp->slot[j].just_lifted) {
+                                hid_trackpad_slot_live(&tp->slot[j])) {
                                 e->lift_hold[j] = 0;
                                 tp->slot[j].just_lifted = true;
                             }
@@ -685,7 +645,7 @@ static void hid_trackpad_evdev_read(void *opaque)
                     slot->active = true;
                     slot->just_lifted = false;
                     tp->pending = true;
-                } else if (slot->active && !slot->just_lifted) {
+                } else if (hid_trackpad_slot_live(slot)) {
                     /* Hold the lift briefly so 1-2 frame flaps never
                      * reach the guest recognizer.  Single mode never
                      * sets session; evdev_sync still tips off a final
@@ -838,26 +798,14 @@ void hid_trackpad_evdev_reset_tp(HIDTrackpadState *tp)
     }
     memset(e->lift_hold, 0, sizeof(e->lift_hold));
     memset(e->lift_us, 0, sizeof(e->lift_us));
+    evdev_forget_gesture(e);
     e->held_ref_valid = false;
     e->session = false;
     e->sync_drop = false;
-    e->count_peak = e->count_hold = 0;
-    e->gain_cur_x = e->gain_cur_y = 100;
-    e->rem_x = e->rem_y = 0;
-    e->cinit[0] = e->cinit[1] = false;
-    e->in_gesture = false;
-    e->prev_cx = e->prev_cy = 0;
-    e->cvirt_x = e->cvirt_y = 0;
-    e->canchor_x_valid = e->canchor_y_valid = false;
     tp->apple_y_3plus = false;
     for (i = 0; i < HID_TRACKPAD_SLOTS; i++) {
         e->have_raw_x[i] = e->have_raw_y[i] = false;
     }
-}
-
-void hid_trackpad_evdev_reset(HIDState *hs)
-{
-    hid_trackpad_evdev_reset_tp(hs ? hs->tp : NULL);
 }
 
 void hid_trackpad_evdev_close(HIDState *hs)
@@ -902,14 +850,9 @@ void hid_trackpad_evdev_reset_tp(HIDTrackpadState *tp)
     (void)tp;
 }
 
-void hid_trackpad_evdev_reset(HIDState *hs)
+bool hid_trackpad_evdev_expire_lifts(HIDTrackpadState *tp)
 {
-    (void)hs;
-}
-
-bool hid_trackpad_evdev_expire_lifts(HIDState *hs)
-{
-    (void)hs;
+    (void)tp;
     return false;
 }
 

@@ -17,7 +17,6 @@ if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; th
         XAUTHORITY="${XAUTHORITY:-$home/.Xauthority}" \
         XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
         DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
-        VMM_ROOT="${VMM_ROOT:-}" \
         "$0" "$@"
 fi
 
@@ -31,6 +30,9 @@ if [ -d "$DIR/prefix" ]; then
     PREFIX="$(pwd)"
 fi
 [ -f "$PREFIX/profile.conf" ] && . "$PREFIX/profile.conf"
+[ -n "${QEMU_GTK_REFRESH_RATE:-}" ] && export QEMU_GTK_REFRESH_RATE
+[ -n "${VK_DRIVER_FILES:-}" ] && export VK_DRIVER_FILES
+[ -n "${MESA_VK_DEVICE_SELECT:-}" ] && export MESA_VK_DEVICE_SELECT
 
 # Keep the desktop entry pointing here after the prefix is moved.  The
 # entry lives outside the tree (XDG data dir) and install.sh writes it with

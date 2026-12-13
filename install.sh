@@ -16,7 +16,6 @@ CONF="$DIR/tools/upstreams.conf"
 [ -f "$DIR/tools/lib.sh" ] && . "$DIR/tools/lib.sh"
 BUILD="${VMM_BUILD_DIR:-$DIR/build}"
 STATE="${VMM_STATE_DIR:-$DIR/state}"
-DEPS_STATE="$STATE/new-deps"
 DL="$BUILD/downloads"
 SRC="${VMM_SRC_DIR:-$DIR/src}"
 
@@ -40,9 +39,7 @@ ovmf_groups=""
 ovmf_bin_given=0
 ovmf_groups_given=0
 install_deps=0
-install_deps=0
 session_vfio=0
-libvirt_access=1
 emit_domains=0
 verify=0
 launchitem=0
@@ -118,7 +115,6 @@ else
     c_reset=""
 fi
 
-
 PAGES=(
     "1|QEMU|qemu"
     "2|OVMF|ovmf"
@@ -127,14 +123,13 @@ PAGES=(
     "5|AFTER|after"
     "6|REVIEW|review"
 )
+TOOL_PAGES=(host after)
 
 declare -A ENGINE_CLI=([qemu]=qemu [virt-manager]=virtmgr [ovmf]=ovmf)
 declare -A ENGINE_VAR=([qemu]=qemu [virt-manager]=vm [ovmf]=ovmf)
 declare -A ENGINE_LABEL=([qemu]=QEMU [ovmf]=OVMF [virt-manager]=VIRT-MGR)
 declare -A ENGINE_LINK_VAR1=([qemu]=qemu_link [ovmf]=ovmf_code [virt-manager]=vm_link)
 declare -A ENGINE_LINK_VAR2=([ovmf]=ovmf_vars)
-
-
 
 ver_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }
 
@@ -279,7 +274,6 @@ record_load() {
         die "cannot read the unit record from tools/build.sh"
 }
 
-
 u_kind() { printf '%s' "${U_KIND["$1|$2"]:-}"; }
 u_on() { printf '%s' "${U_ON["$1|$2"]:-0}"; }
 u_set() { U_ON["$1|$2"]=$3; }
@@ -372,6 +366,10 @@ menu_link() {
     local op="$1" eng="$2" idx="${3:-1}" value="${4:-}" f tags tag n=0
     f=$(menu_units get "$eng" bin)
     tags=$(u_path_tags "$eng" "$f")
+    if [ "$op" = count ]; then
+        printf '%s' "$(printf '%s\n' "$tags" | grep -c .)"
+        return 0
+    fi
     for tag in $tags; do
         n=$((n + 1))
         [ "$n" = "$idx" ] || continue
@@ -379,11 +377,9 @@ menu_link() {
             tag)   printf '%s' "$tag" ;;
             get)   u_path_get "$eng" "$f" "$tag" ;;
             set)   u_path_set "$eng" "$f" "$tag" "$value" ;;
-            count) printf '%s' "$n" ;;
         esac
         return 0
     done
-    [ "$op" = count ] && printf '%s' "$n"
 }
 
 engine_link_var() {
@@ -398,23 +394,45 @@ engine_link_var() {
     return 1
 }
 
-assign_link() {
-    local eng="$1" cell="$2" pair tag var oldifs="$IFS"
+link_assign() {
+    local eng="$1" cell="$2" check="$3" positional="$4"
+    local pair tag var path n=0 tags count oldifs="$IFS"
+    tags=$(u_path_tags "$eng" link)
+    count=$(printf '%s\n' "$tags" | grep -c .)
     IFS=';'
     for pair in $cell; do
         IFS="$oldifs"
         [ -n "$pair" ] || continue
+        n=$((n + 1))
         tag="${pair%%=*}"
         case "$pair" in *=*) ;; *)
-            tag=$(u_path_tags "$eng" link | head -1)
+            if [ "$positional" = 1 ]; then
+                tag=$(printf '%s\n' "$tags" | sed -n "${n}p")
+            else
+                tag=$(printf '%s\n' "$tags" | head -1)
+            fi
             pair="$tag=$pair" ;;
         esac
         var=$(engine_link_var "$eng" "$tag") ||
             die "--${ENGINE_CLI[$eng]}:bin=link: unknown tag '$tag'"
-        printf -v "$var" '%s' "${pair#*=}"
+        path=${pair#*=}
+        if [ "$check" = yes ]; then
+            [ -n "$path" ] || die "--${ENGINE_CLI[$eng]}:bin=link:$tag is empty"
+            if [ "$count" -eq 1 ]; then
+                [ -x "$path" ] || die "not executable: $path"
+            else
+                [ -f "$path" ] || die "no such file: $path"
+            fi
+            path=$(readlink -f "$path")
+        fi
+        printf -v "$var" '%s' "$path"
         IFS=';'
     done
     IFS="$oldifs"
+}
+
+assign_link() {
+    link_assign "$1" "$2" no 0
 }
 
 declare -A TOOL_PATH=() TOOL_SUDO=()
@@ -451,7 +469,7 @@ run_tool() { _tool_exec yes "$@"; }
 
 tool_var() {
     local p
-    for p in host after; do
+    for p in "${TOOL_PAGES[@]}"; do
         [ -n "${U_VAR[$p|$1]:-}" ] && { printf '%s' "${U_VAR[$p|$1]}"; return 0; }
     done
 }
@@ -461,7 +479,7 @@ probe_tool() { _tool_exec no "$@"; }
 # page; VMM_PHASE and VMM_VAR/VMM_ARGS come from the tool headers.
 run_tools_phase() {
     local phase="$1" page f v args
-    for page in host after; do
+    for page in "${TOOL_PAGES[@]}"; do
         for f in ${PAGE_UNITS[$page]:-}; do
             [ "$(u_kind "$page" "$f")" = tool ] || continue
             [ "${U_PHASE[$page|$f]:-post}" = "$phase" ] || continue
@@ -534,7 +552,6 @@ done
 [ "$qemu_groups_given" = 1 ] && [ -z "$qemu_bin" ] && qemu_bin=compile
 [ "$vm_groups_given" = 1 ] && [ -z "$vm_bin" ] && vm_bin=compile
 [ "$ovmf_groups_given" = 1 ] && [ -z "$ovmf_bin" ] && ovmf_bin=compile
-[ -n "$ovmf_code$ovmf_vars" ] && [ -z "$ovmf_bin" ] && ovmf_bin=link
 
 finalize_modes() {
     [ "$qemu_bin" = compile ] && [ "$qemu_groups_given" = 0 ] &&
@@ -571,36 +588,7 @@ finalize_modes() {
 # single-tag row is a program (must be executable) while a two-tag row is a
 # data pair such as OVMF CODE/VARS (must exist as a file).
 links_for() {
-    local eng="$1" cell="${2:-}" check="${3:-no}" pair tag var path n=0
-    local tags count oldifs="$IFS"
-    tags=$(u_path_tags "$eng" link)
-    count=$(printf '%s\n' "$tags" | grep -c .)
-    IFS=';'
-    for pair in $cell; do
-        IFS="$oldifs"
-        [ -n "$pair" ] || continue
-        n=$((n + 1))
-        tag="${pair%%=*}"
-        case "$pair" in *=*) ;; *)
-            tag=$(printf '%s\n' "$tags" | sed -n "${n}p")
-            pair="$tag=$pair" ;;
-        esac
-        var=$(engine_link_var "$eng" "$tag") ||
-            die "--${ENGINE_CLI[$eng]}:bin=link: unknown tag '$tag'"
-        path=${pair#*=}
-        if [ "$check" = yes ]; then
-            [ -n "$path" ] || die "--${ENGINE_CLI[$eng]}:bin=link:$tag is empty"
-            if [ "$count" -eq 1 ]; then
-                [ -x "$path" ] || die "not executable: $path"
-            else
-                [ -f "$path" ] || die "no such file: $path"
-            fi
-            path=$(readlink -f "$path")
-        fi
-        printf -v "$var" '%s' "$path"
-        IFS=';'
-    done
-    IFS="$oldifs"
+    link_assign "$1" "${2:-}" "${3:-no}" 1
 }
 
 validate_paths() {
@@ -672,9 +660,6 @@ if [ -z "$qemu_bin$vm_bin$ovmf_bin" ] && \
     note "nothing to do (see --help)"
     exit 0
 fi
-
-
-
 
 menu_list_has() {
     case ",$1," in *",$2,"*) return 0 ;; esac
@@ -927,7 +912,7 @@ menu_status() {
 }
 
 menu_keys() {
-    local key eng n last tags label range letters=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    local key eng n last tags label range
     key=$(menu_page_info key)
     eng=$(menu_page_info engine)
     if [ -n "$eng" ]; then
@@ -973,8 +958,6 @@ menu_render_page() {
     eng=$(menu_page_info engine)
     if [ -n "$eng" ]; then page=$eng
     else page=$(menu_page_info key); fi
-    [ "$page" = review ] && page=after
-    [ -n "$page" ] || return 0
     if [ -n "$eng" ]; then
         cli=${ENGINE_CLI[$eng]}
         title="BUILD ITEMS | ${ENGINE_LABEL[$eng]}"
@@ -1028,11 +1011,10 @@ menu_render_page() {
 }
 
 menu_render_paths() {
-    local eng="$1" flag="$2" tags tag val n=0 count
+    local eng="$1" flag="$2" tags tag val count
     tags=$(u_path_tags "$eng" "$flag")
     count=$(printf '%s\n' "$tags" | grep -c .)
     for tag in $tags; do
-        n=$((n + 1))
         val=$(u_path_get "$eng" "$flag" "$tag")
         if menu_path_ok "$val"; then
             if [ "$count" -gt 1 ]; then
@@ -1053,9 +1035,9 @@ menu_sudo_ok() {
     sudo -n true 2>/dev/null
 }
 
-
 menu_render_review() {
-    local eng clean="" misc="" host="" c_deps nbuild nrun depstr
+    local eng clean="" misc="" host="" c_deps nbuild nrun depstr colour
+    MENU_ACTION=()
     for eng in ${PAGE_UNITS[after]:-}; do
         [ "$(u_kind after "$eng")$(u_on after "$eng")" = tool1 ] || continue
         case "$eng" in *clean*) clean="${clean:+$clean,}$eng" ;;
@@ -1104,7 +1086,7 @@ menu_render_review() {
             skip) args+=("--$cli:bin=skip") ;;
         esac
     done
-    for a in host after; do
+    for a in "${TOOL_PAGES[@]}"; do
         for flag in ${PAGE_UNITS[$a]:-}; do
             [ "$(u_kind "$a" "$flag")$(u_on "$a" "$flag")" = tool1 ] &&
                 tools+=("$flag")
@@ -1146,7 +1128,6 @@ menu_render() {
             MENU_PAGE_WARN="${MENU_PAGE_WARN:+$MENU_PAGE_WARN
 }  [!]  WARNING: $nrun missing runtime dependencies"
     fi
-    menu_calc_width
     [ -t 1 ] && { clear 2>/dev/null || printf '\033[H\033[2J'; }
     menu_frame
     menu_tabs
@@ -1239,8 +1220,6 @@ menu_page_mode() {
         return
     fi
     menu_mode=normal
-    menu_warn=""
-    menu_error=""
     menu_blocked=0
 }
 
@@ -1317,7 +1296,6 @@ menu_edit_build_path() {
     done
     menu_link_state || true
 }
-
 
 tool_set() {
     local flag="$1" on="$2" v
@@ -1428,7 +1406,7 @@ menu_sync() {
     done
     if [ "$dir" = import ]; then
         # VMM_TICK is the only default-on mechanism, for patches and tools.
-        for page in host after; do
+        for page in "${TOOL_PAGES[@]}"; do
             for f in ${PAGE_UNITS[$page]:-}; do
                 [ "$(u_kind "$page" "$f")" = tool ] || continue
                 [ "${U_TICK[$page|$f]:-no}" = yes ] || continue
@@ -1437,7 +1415,7 @@ menu_sync() {
             done
         done
     fi
-    for page in host after; do
+    for page in "${TOOL_PAGES[@]}"; do
         for f in ${PAGE_UNITS[$page]:-}; do
             [ "$(u_kind "$page" "$f")" = tool ] || continue
             v=$(tool_var "$f"); [ -n "$v" ] || continue
@@ -1452,8 +1430,6 @@ menu_sync() {
         menu_mode=normal; menu_warn=""; menu_error=""
         menu_sudo_pending=""; menu_sudo_page=""; menu_blocked=0
         menu_page_mode
-    else
-        [ "$install_deps" = 1 ] && install_deps=1
     fi
 }
 
@@ -1555,7 +1531,6 @@ fi
 
 mkdir -p "$BUILD" "$DL" "$SRC"
 
-
 fetch() {
     local url="$1" dest="$2"
     [ -f "$dest" ] && return 0
@@ -1613,12 +1588,6 @@ fetch_virgl() {
     fi
 }
 
-
-build_env() {
-    export VMM_SRC="$SRC" VMM_BUILD="$BUILD" VMM_PREFIX="$prefix" \
-           VMM_JOBS="$jobs"
-}
-
 build_component() {
     local eng="$1" groups label log rc=0
     case "$eng" in
@@ -1633,7 +1602,6 @@ build_component() {
                 dxvk=$("$DIR/tools/build.sh" dxvk) || die "dxvk-native build failed"
             fi
             export VMM_DXVK_TARBALL="$dxvk"
-            export VMM_PREFIX="$prefix/qemu"
             groups=$qemu_groups; label="qemu" ;;
         virt-manager) groups=$vm_groups; label="virt-manager" ;;
         ovmf)
@@ -1643,7 +1611,6 @@ build_component() {
             groups=$ovmf_groups; label="OVMF" ;;
         *) die "unknown build component '$eng'" ;;
     esac
-    build_env
     log="$BUILD/logs/$eng-build.log"
     status="$BUILD/logs/$eng-build.status"
     mkdir -p "${log%/*}"
@@ -1651,6 +1618,7 @@ build_component() {
         env -i PATH="$PATH" HOME="${HOME:-/root}" \
             VMM_ROOT="$DIR" VMM_SRC="$SRC" VMM_BUILD="$BUILD" \
             VMM_PREFIX="$prefix" VMM_JOBS="$jobs" \
+            VMM_DXVK_TARBALL="${VMM_DXVK_TARBALL:-}" \
             "$DIR/tools/build.sh" build "$eng" --patch="$groups" >"$log" 2>&1
         rc=$?
         printf '%s\n' "$rc" > "$status"
@@ -1665,9 +1633,7 @@ build_component() {
     vmm_logwin_stream "$log" "$lw_label" "$lw_value" "$pid" "$status"
     wait "$pid" || rc=$?
     [ "${rc:-0}" = 0 ] || die "$label build failed"
-    [ "$eng" = qemu ] && note "qemu profile at $prefix/qemu"
 }
-
 
 install_firmware() {
     VMM_PREFIX="$prefix" VMM_BUILD="$BUILD" \
@@ -1692,7 +1658,6 @@ install_launchers() {
     install -m 0755 "$DIR/share/bin/vmm-vfio-ctl" "$prefix/libexec/vmm-vfio-ctl"
     install -m 0755 "$DIR/share/bin/vmm-host-tools" "$prefix/bin/vmm-host-tools"
     install -m 0755 "$DIR/share/bin/vmm-define" "$prefix/bin/vmm-define"
-    install -m 0755 "$DIR/tools/vmm-touch-helper.py" "$prefix/bin/vmm-touch-helper.py"
     mkdir -p "$prefix/share/icons"
     install -m 0644 "$DIR/share/icons/vmm.png" "$prefix/share/icons/vmm.png"
     build_embed_shim
@@ -1735,8 +1700,6 @@ ensure_front_links() {
     fi
     warn "cannot link or copy $dst"
 }
-
-
 
 update_locks() {
     python3 - "$CONF" <<'PY'
@@ -1792,6 +1755,7 @@ vers = sorted({m.group(1) for m in re.finditer(r'qemu-(\d+\.\d+\.\d+)\.tar\.xz',
 if vers:
     put('qemu', 'lock', vers[-1])
     put('qemu', 'lock_file', 'qemu-%s.tar.xz' % vers[-1])
+    put('qemu', 'file', 'https://download.qemu.org/qemu-%s.tar.xz' % vers[-1])
 
 put('vmvga', 'lock', git_ref(get('vmvga', 'url'), 'refs/heads/' + get('vmvga', 'ref')))
 put('virglrenderer', 'lock', git_ref(get('virglrenderer', 'url'), 'HEAD'))
@@ -1856,7 +1820,7 @@ if [ "$qemu_bin" = compile ] || [ "$qemu_bin" = link ] ||
         "$prefix/bin/vmm-define" --define ||
             warn "could not define domains; launch will retry"
     fi
-elif [ -n "$ovmf_mode" ]; then
+else
     mkdir -p "$prefix"
     install_firmware
 fi

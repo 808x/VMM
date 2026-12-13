@@ -45,6 +45,16 @@ typedef struct HIDTrackpadSlot {
     int ptp_y;
 } HIDTrackpadSlot;
 
+static inline bool hid_trackpad_slot_live(const HIDTrackpadSlot *slot)
+{
+    return slot->active && !slot->just_lifted;
+}
+
+static inline bool hid_trackpad_slot_tipon(const HIDTrackpadSlot *slot)
+{
+    return hid_trackpad_slot_live(slot) && slot->tool_type != 2;
+}
+
 typedef struct HIDTrackpadEvdev HIDTrackpadEvdev;
 
 typedef struct HIDTrackpadState {
@@ -64,7 +74,7 @@ typedef struct HIDTrackpadState {
     uint8_t fallback[6];
     int fallback_dx;
     int fallback_dy;
-    uint8_t apple_frame[1388];
+    uint8_t apple_frame[64]; /* type-5 frames are at most 57 bytes */
     int apple_frame_len;
     int apple_frame_off;
     bool apple_frame_post;
@@ -90,8 +100,8 @@ typedef struct HIDTrackpadState {
     bool ptp_zero_pending;   /* send one count=0 report after final lift */
     bool ptp_session;        /* a >=2-finger PTP gesture is in progress */
     int ptp_last_count;      /* tip-on finger count at previous build */
-    int64_t ptp_settle_until; /* landing-settle deadline, 100us ticks */
-    int64_t ptp_seq_start;   /* sequence start (100us ticks), 0 = none */
+    uint64_t ptp_settle_until; /* landing-settle deadline, 100us ticks */
+    uint64_t ptp_seq_start;  /* sequence start (100us ticks), 0 = none */
     int settle_cx, settle_cy; /* frozen centroid during a settle window */
     bool settle_c_valid;
     HIDTrackpadEvdev *evdev;
@@ -105,8 +115,7 @@ void hid_trackpad_retire_lifted(HIDTrackpadState *tp);
 void hid_trackpad_apple_abort_postlift(HIDTrackpadState *tp);
 void hid_trackpad_set_surface(HIDTrackpadState *tp, int mm_x, int mm_y);
 void hid_trackpad_evdev_reset_tp(HIDTrackpadState *tp);
-void hid_trackpad_evdev_reset(HIDState *hs);
-bool hid_trackpad_evdev_expire_lifts(HIDState *hs);
+bool hid_trackpad_evdev_expire_lifts(HIDTrackpadState *tp);
 int hid_trackpad_poll(HIDState *hs, uint8_t *buf, int len);
 int hid_trackpad_evdev_open(HIDState *hs, const char *path, bool grab,
                             Error **errp);

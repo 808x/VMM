@@ -7,30 +7,19 @@
 
 import re
 
-from gi.repository import GLib
-
 from virtinst import log
 
+from .menu_error import MenuErrorSink
 
 # Spice appends " [vid:pid] at bus-port"; menus keep only the description.
 _DESC_TAIL = re.compile(
     r"\s*\[[0-9a-fA-F]{4}:[0-9a-fA-F]{4}\](?:\s+at\s+\S+)?\s*$")
 
-
 # Cache lives on the manager, so a new session gets a fresh one.
 _CACHE_ATTR = "_vmm_usb_device_cache"
 
-
 class _UsbDeviceCache:
-    """Signal-fed device list.
-
-    Do not call UsbDeviceManager.get_devices(): spice-gtk marks the
-    container transfer-full and unrefs the elements, while PyGObject also
-    assumes ownership.  Freeing the wrapper then frees a device the
-    manager still lists, and the next get_description() reads freed
-    memory.  Signal parameters are transfer-none and stay valid until
-    the matching device-removed, which this cache follows.
-    """
+    """Signal-fed device list; see docs/CODE-NOTES.md (USB cache)."""
 
     def __init__(self, manager):
         # No back-reference: virt-manager disables the cyclic GC, so a
@@ -53,7 +42,6 @@ class _UsbDeviceCache:
     def get_devices(self):
         return list(self._devices.values())
 
-
 def ensure_cache(manager):
     """Install the signal-fed cache before the session starts connecting."""
     if manager is None:
@@ -65,29 +53,21 @@ def ensure_cache(manager):
 
     try:
         cache = _UsbDeviceCache(manager)
-        # Managers that enumerate synchronously (e.g. libvirt hostdev)
-        # emit their initial devices before the cache can subscribe.
-        seed = getattr(manager, "vmm_seed_usb_cache", None)
-        if seed is not None:
-            seed(cache)
         setattr(manager, _CACHE_ATTR, cache)
     except Exception:  # pragma: no cover
         log.debug("Error installing spice USB device cache", exc_info=True)
         return None
     return cache
 
-
 def menu_label(device):
     desc = str(device.get_description() or "")
     return _DESC_TAIL.sub("", desc) or desc
-
 
 def is_connected(manager, device):
     try:
         return bool(manager.is_device_connected(device))
     except Exception:  # pragma: no cover
         return False
-
 
 def list_devices(manager):
     """Real USB devices, excluding the virtual shared CD."""
@@ -96,10 +76,9 @@ def list_devices(manager):
 
     cache = ensure_cache(manager)
     try:
-        if cache is not None:
-            devices = cache.get_devices()
-        else:  # test doubles without GObject signals
-            devices = manager.get_devices() or []
+        if cache is None:
+            return []
+        devices = cache.get_devices()
     except Exception:  # pragma: no cover
         log.debug("Error listing spice USB devices", exc_info=True)
         return []
@@ -114,7 +93,6 @@ def list_devices(manager):
         ret.append(dev)
     return ret
 
-
 def device_tooltip(manager, device):
     desc = str(device.get_description() or "")
     if is_connected(manager, device):
@@ -123,13 +101,11 @@ def device_tooltip(manager, device):
         state = _("Not redirected")
     return desc + "\n" + state
 
-
 def _show_err(err, msg):
     try:
         err.show_err(msg)
     except Exception:  # pragma: no cover
         log.debug("Error showing USB redirect error", exc_info=True)
-
 
 def _restore(chk, manager, device):
     try:
@@ -144,7 +120,6 @@ def _restore(chk, manager, device):
         except Exception:  # pragma: no cover
             pass
         chk._vmm_busy = False
-
 
 def toggle_device(chk, manager, err, device):
     """Toggle, then trust only the manager's post-operation state."""
@@ -188,34 +163,3 @@ def toggle_device(chk, manager, err, device):
         _show_err(err, _("Error redirecting USB device: %s") % e)
         return False
     return True
-
-
-class MenuErrorSink:
-    """Queue errors until the popup closes; a modal would stack over it."""
-
-    def __init__(self, menu):
-        self._menu = menu
-        self._messages = []
-
-    def show_err(self, msg):
-        self._messages.append(msg)
-        GLib.idle_add(self._flush_idle)
-
-    def flush(self):
-        if self._messages:
-            GLib.idle_add(self._flush_idle)
-
-    def _flush_idle(self):
-        while self._messages:
-            if self._menu.get_mapped():
-                return False
-            msg = self._messages.pop(0)
-            err = getattr(self._menu._parent, "err", None)
-            if err is None:
-                log.error("%s", msg)
-            else:
-                err.show_err(msg)
-            if self._messages:
-                GLib.idle_add(self._flush_idle)
-            return False
-        return False

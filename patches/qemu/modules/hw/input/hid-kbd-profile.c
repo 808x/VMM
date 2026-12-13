@@ -1,12 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 
-/*
- * Keyboard input profiles.
- *
- * The profile rewrites Linux keycodes before the HID keyboard queue converts
- * them to scancodes.  "macos" swaps Control and Command, and expands the
- * PrintScreen and Delete keys into the shortcuts macOS expects.
- */
+/* Keyboard profile rewriting before HID scancode conversion. */
 
 #include "qemu/osdep.h"
 #include "qemu/bitmap.h"
@@ -14,10 +8,6 @@
 #include "hw/input/hid.h"
 #include "hw/input/hid-kbd-profile.h"
 #include "standard-headers/linux/input-event-codes.h"
-
-enum {
-    KBD_PROFILE_MACOS = 1,
-};
 
 typedef struct HIDKbdCombo {
     unsigned int key;
@@ -35,7 +25,6 @@ static const HIDKbdCombo macos_combos[] = {
 };
 
 struct HIDKbdProfile {
-    int kind;
     DECLARE_BITMAP(held, KEY_CNT);
     DECLARE_BITMAP(swallowed, KEY_CNT);
     uint8_t syn_mask[KEY_CNT];
@@ -146,16 +135,11 @@ static bool macos_event(HIDState *hs, HIDKbdProfile *p,
 
 HIDKbdProfile *hid_kbd_profile_new(const char *name, Error **errp)
 {
-    HIDKbdProfile *p;
-
     if (g_strcmp0(name, "macos") != 0) {
         error_setg(errp, "Unsupported keyboard profile '%s'", name ?: "");
         return NULL;
     }
-
-    p = g_new0(HIDKbdProfile, 1);
-    p->kind = KBD_PROFILE_MACOS;
-    return p;
+    return g_new0(HIDKbdProfile, 1);
 }
 
 void hid_kbd_profile_free(HIDKbdProfile *p)
@@ -177,11 +161,5 @@ bool hid_kbd_profile_event(HIDState *hs, unsigned int lnx, bool down)
 {
     HIDKbdProfile *p = hs->kbd_profile;
 
-    if (!p) {
-        return false;
-    }
-    if (p->kind == KBD_PROFILE_MACOS) {
-        return macos_event(hs, p, lnx, down);
-    }
-    return false;
+    return p && macos_event(hs, p, lnx, down);
 }

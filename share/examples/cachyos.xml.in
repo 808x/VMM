@@ -136,7 +136,6 @@
       <portForward proto='tcp'>
         <range start='2222' to='22'/>
       </portForward>
-      <target dev='tap-cachyos'/>
       <model type='virtio'/>
       <backend type='passt'/>
     </interface>

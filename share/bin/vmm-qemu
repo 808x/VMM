@@ -6,6 +6,10 @@ BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="$(dirname "$BIN")"
 
 [ -f "$PREFIX/profile.conf" ] && . "$PREFIX/profile.conf"
+# The profile is plain assignments; export the values QEMU reads.
+[ -n "${QEMU_GTK_REFRESH_RATE:-}" ] && export QEMU_GTK_REFRESH_RATE
+[ -n "${VK_DRIVER_FILES:-}" ] && export VK_DRIVER_FILES
+[ -n "${MESA_VK_DEVICE_SELECT:-}" ] && export MESA_VK_DEVICE_SELECT
 
 if [ -x "$PREFIX/state/qemu" ]; then
     QEMU="$PREFIX/state/qemu"
@@ -15,7 +19,7 @@ elif [ -x "$PREFIX/qemu/bin/qemu-system-x86_64" ]; then
     QEMU="$PREFIX/qemu/bin/qemu-system-x86_64"
 else
     QEMU="$(command -v qemu-system-x86_64)" || {
-        echo "vmm-qemu: no QEMU at $PREFIX/qemu or in PATH" >&2
+        echo "vmm-qemu: no QEMU at $PREFIX/state, $PREFIX/bin or in PATH" >&2
         exit 1
     }
 fi
@@ -46,7 +50,9 @@ fi
 # libvirtd strips the session environment; the gtk,gl=on display needs X.
 export DISPLAY="${DISPLAY:-:0.0}"
 owner=$(stat -c %U "$PREFIX" 2>/dev/null || id -un)
-export XAUTHORITY="${XAUTHORITY:-/home/$owner/.Xauthority}"
+home=$(getent passwd "$owner" 2>/dev/null | cut -d: -f6)
+[ -n "$home" ] || home="/home/$owner"
+export XAUTHORITY="${XAUTHORITY:-$home/.Xauthority}"
 export GDK_BACKEND=x11
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
@@ -57,25 +63,17 @@ export REIMS_VGPU_WINDOW_CAPTURE="${REIMS_VGPU_WINDOW_CAPTURE:-0}"
 [ "${VMM_EMBED_SHIM:-1}" = 1 ] && export VIRTMGR_HIDE_WINDOW=1
 
 # ---- host touchpad -> guest PTP bridge --------------------------------
-# Native evdev is the default; VMM_TOUCH_SOURCE=gdk (or VMM_TOUCH_HELPER=0)
-# forces the GDK gesture path.
+# Native evdev is the only source; the device path is injected below.
 have_trackpad=0
 guest_name=""
-qmp_path=""
 prev=""
 for a in "$@"; do
     case "$a" in
-        *usb-trackpad*|*usb-tablet*trackpad=ptp*|*usb-tablet*trackpad=apple*|\
-        usb-tablet.trackpad=ptp|usb-tablet.trackpad=apple)
+        *usb-trackpad*|*usb-tablet,trackpad=ptp*|*usb-tablet,trackpad=apple*)
             have_trackpad=1 ;;
     esac
     if [ "$prev" = "-name" ]; then
         case "$a" in guest=*) guest_name=${a#guest=}; guest_name=${guest_name%%,*} ;; esac
-    fi
-    if [ "$prev" = "-qmp" ]; then
-        case "$a" in
-            unix:*) qmp_tmp=${a#unix:}; qmp_path=${qmp_tmp%%,*} ;;
-        esac
     fi
     prev=$a
 done
@@ -145,31 +143,21 @@ qemu_has_evdev() {
     "$QEMU" -device usb-trackpad,help 2>/dev/null | grep -q 'evdev=<str>'
 }
 
-if [ -n "${VMM_TOUCH_SOURCE:-}" ]; then
-    touch_source=$VMM_TOUCH_SOURCE
-else
-    case "${VMM_TOUCH_HELPER:-}" in
-        0) touch_source=gdk ;;
-        *) touch_source=evdev ;;
-    esac
-fi
-
-# Native QEMU evdev feeds real contacts; the helper is the fallback.
 native_evdev=0
 touch_grab=0
 case "${VMM_TOUCH_GRAB:-0}" in
     1|on|always) touch_grab=1 ;;
 esac
 touch_device="${VMM_TOUCH_DEVICE:-}"
-if [ "$have_trackpad" = 1 ] && [ "$touch_source" = evdev ]; then
+if [ "$have_trackpad" = 1 ]; then
     [ -n "$touch_device" ] || touch_device=$(find_touchpad || true)
     if [ -n "$touch_device" ] && [ -r "$touch_device" ] && qemu_has_evdev; then
         native_evdev=1
     fi
-fi
-
-if [ "$have_trackpad" = 1 ]; then
-    echo "vmm-qemu: touch source=$touch_source native=$native_evdev device=${touch_device:-none}" >&2
+    echo "vmm-qemu: evdev native=$native_evdev device=${touch_device:-none}" >&2
+    if [ "$native_evdev" = 0 ]; then
+        echo "vmm-qemu: no readable MT touchpad; trackpad input disabled" >&2
+    fi
 fi
 
 if [ "$native_evdev" = 1 ]; then
@@ -197,19 +185,6 @@ if [ "$native_evdev" = 1 ]; then
     done
     set -- "${args[@]}"
     export VMM_GTK_GESTURES=0
-fi
-
-if [ "$have_trackpad" = 1 ] && [ "$touch_source" = evdev ] &&
-   [ "$native_evdev" = 0 ] && [ -x "$PREFIX/bin/vmm-touch-helper.py" ]; then
-    if [ -z "$qmp_path" ]; then
-        qmp_path="$PREFIX/state/vmm-touch-qmp-${guest_name:-vm}.sock"
-        rm -f "$qmp_path"
-        set -- "$@" -qmp "unix:$qmp_path,server,nowait"
-    fi
-    export VMM_GTK_GESTURES=0
-    VMM_TOUCH_WINDOW="$guest_name" \
-        setsid "$PREFIX/bin/vmm-touch-helper.py" --qmp "$qmp_path" \
-        >>"$PREFIX/state/vmm-touch-${guest_name:-vm}.log" 2>&1 </dev/null &
 fi
 
 if [ -d "$PREFIX/qemu/share/qemu" ]; then

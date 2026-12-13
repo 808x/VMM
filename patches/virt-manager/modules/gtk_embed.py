@@ -40,7 +40,6 @@ from virtinst import log
 from . import viewers as _vw
 from .viewers import SpiceViewer
 
-
 _EVENT_MASK = (1 << 17) | (1 << 15) | (1 << 16) | (1 << 9) | (1 << 2)
 _SETMODE_INSERT = 0
 _SETMODE_DELETE = 1
@@ -48,11 +47,10 @@ _UNLOCK_ATOM = b"_VIRTMGR_GTK_UNLOCK"
 
 # Linux KEY_* codes for virDomainSendKey; the Send Key menu combos only.
 _GDK_KEYVAL_NAME_TO_LINUX_KEYCODE = {
-    "Control_L": 29, "Control_R": 97,
-    "Shift_L": 42, "Shift_R": 54,
-    "Alt_L": 56, "Alt_R": 100,
-    "Meta_L": 125, "Meta_R": 126,
-    "Super_L": 125, "Super_R": 126,
+    "Control_L": 29,
+    "Shift_L": 42,
+    "Alt_L": 56,
+    "Meta_L": 125,
     "BackSpace": 14,
     "Delete": 111,
     "Escape": 1,
@@ -62,7 +60,6 @@ for _i in range(1, 11):
     _GDK_KEYVAL_NAME_TO_LINUX_KEYCODE["F%d" % _i] = 58 + _i
 _GDK_KEYVAL_NAME_TO_LINUX_KEYCODE["F11"] = 87
 _GDK_KEYVAL_NAME_TO_LINUX_KEYCODE["F12"] = 88
-
 
 # Module scope: a dynamically created Structure subclass corrupts
 # weakref dealloc on CPython 3.13.
@@ -91,13 +88,10 @@ class _XWindowAttributes(ctypes.Structure):
         ("override_redirect", ctypes.c_int),
     ]
 
-
 _xget_attrs_instance = _XWindowAttributes()
-
 
 # XEvent fields used by the create watcher.  XNextEvent writes a 192-byte
 # XEvent on LP64; the buffer is deliberately oversized.
-_ANY_EVENT = 0
 _BUTTON_PRESS = 4
 _CREATE_NOTIFY = 16
 _DESTROY_NOTIFY = 17
@@ -107,7 +101,6 @@ _SUBSTRUCTURE_NOTIFY_MASK = 1 << 19
 _PROPERTY_CHANGE_MASK = 1 << 22
 _STRUCTURE_NOTIFY_MASK = 1 << 17
 
-
 class _XAnyEvent(ctypes.Structure):
     _fields_ = [
         ("type", ctypes.c_int),
@@ -116,7 +109,6 @@ class _XAnyEvent(ctypes.Structure):
         ("display", ctypes.c_void_p),
         ("window", ctypes.c_ulong),
     ]
-
 
 class _XCreateWindowEvent(ctypes.Structure):
     _fields_ = [
@@ -134,7 +126,6 @@ class _XCreateWindowEvent(ctypes.Structure):
         ("override_redirect", ctypes.c_int),
     ]
 
-
 class _XConfigureEvent(ctypes.Structure):
     _fields_ = [
         ("type", ctypes.c_int),
@@ -143,15 +134,7 @@ class _XConfigureEvent(ctypes.Structure):
         ("display", ctypes.c_void_p),
         ("event", ctypes.c_ulong),
         ("window", ctypes.c_ulong),
-        ("x", ctypes.c_int),
-        ("y", ctypes.c_int),
-        ("width", ctypes.c_int),
-        ("height", ctypes.c_int),
-        ("border_width", ctypes.c_int),
-        ("above", ctypes.c_ulong),
-        ("override_redirect", ctypes.c_int),
     ]
-
 
 class _XPropertyEvent(ctypes.Structure):
     _fields_ = [
@@ -160,11 +143,7 @@ class _XPropertyEvent(ctypes.Structure):
         ("send_event", ctypes.c_int),
         ("display", ctypes.c_void_p),
         ("window", ctypes.c_ulong),
-        ("atom", ctypes.c_ulong),
-        ("time", ctypes.c_ulong),
-        ("state", ctypes.c_int),
     ]
-
 
 class _XDestroyWindowEvent(ctypes.Structure):
     _fields_ = [
@@ -175,7 +154,6 @@ class _XDestroyWindowEvent(ctypes.Structure):
         ("event", ctypes.c_ulong),
         ("window", ctypes.c_ulong),
     ]
-
 
 class _XerrGuard:
     """Install a silent X error handler for the duration of a call.
@@ -200,7 +178,6 @@ class _XerrGuard:
             self._old = None
         return False
 
-
 def get_xlib():
     lib = getattr(get_xlib, "_lib", None)
     if lib is not None:
@@ -213,17 +190,11 @@ def get_xlib():
         # Xlib requires 0 for handled errors.
         return 0
 
-    lib._XerrPT = libtype
     lib._silent_handler = _silent_xerror_handler
     lib.XSetErrorHandler.argtypes = [ctypes.c_void_p]
     lib.XSetErrorHandler.restype = ctypes.c_void_p
     get_xlib._lib = lib
     return lib
-
-
-def xerr_guard():
-    return _XerrGuard()
-
 
 def _xlib():
     lib = get_xlib()
@@ -257,8 +228,6 @@ def _xlib():
                                     ctypes.c_ulong, ctypes.c_ulong,
                                     ctypes.c_int, ctypes.c_int,
                                     ctypes.c_void_p, ctypes.c_int]
-    lib.XDeleteProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
-                                    ctypes.c_ulong]
     lib.XGetGeometry.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
                                  ctypes.POINTER(ctypes.c_ulong),
                                  ctypes.POINTER(ctypes.c_int),
@@ -302,7 +271,6 @@ def _xlib():
     lib._embed_ready = True
     return lib
 
-
 def _xdisplay(gdk_display):
     if not isinstance(gdk_display, GdkX11.X11Display):
         return None
@@ -315,7 +283,6 @@ def _xdisplay(gdk_display):
     libgdk.gdk_x11_display_get_xdisplay.restype = ctypes.c_void_p
     return libgdk.gdk_x11_display_get_xdisplay(ptr)
 
-
 def _set_unlock_atom(lib, xd, xid):
     atom = lib.XInternAtom(xd, _UNLOCK_ATOM, False)
     xa_window = lib.XInternAtom(xd, b"WINDOW", False) or 20
@@ -324,22 +291,7 @@ def _set_unlock_atom(lib, xd, xid):
     lib.XChangeProperty(xd, root, atom, xa_window, 32, 0,
                         ctypes.byref(value), 1)
 
-
-def _window_alive(lib, xd, xid):
-    root = ctypes.c_ulong()
-    x = ctypes.c_int()
-    y = ctypes.c_int()
-    w = ctypes.c_uint()
-    h = ctypes.c_uint()
-    bw = ctypes.c_uint()
-    depth = ctypes.c_uint()
-    return bool(lib.XGetGeometry(xd, xid, ctypes.byref(root),
-                                 ctypes.byref(x), ctypes.byref(y),
-                                 ctypes.byref(w), ctypes.byref(h),
-                                 ctypes.byref(bw), ctypes.byref(depth)))
-
-
-def _window_size(lib, xd, xid):
+def _window_geometry(lib, xd, xid):
     root = ctypes.c_ulong()
     x = ctypes.c_int()
     y = ctypes.c_int()
@@ -354,13 +306,61 @@ def _window_size(lib, xd, xid):
         return None
     return (w.value, h.value)
 
-
 def _window_map_state(lib, xd, xid):
     if not lib.XGetWindowAttributes(xd, xid,
                                     ctypes.byref(_xget_attrs_instance)):
         return 0
     return _xget_attrs_instance.map_state
 
+def _xprop(lib, dpy, win, atom):
+    rtype = ctypes.c_ulong()
+    rfmt = ctypes.c_int()
+    nitems = ctypes.c_ulong()
+    after = ctypes.c_ulong()
+    data = ctypes.c_void_p()
+    if lib.XGetWindowProperty(
+            dpy, win, atom, 0, 128, 0, 0,
+            ctypes.byref(rtype), ctypes.byref(rfmt),
+            ctypes.byref(nitems), ctypes.byref(after),
+            ctypes.byref(data)) != 0 or not data:
+        return None
+    try:
+        # Format 32 is an array of long, 8 bytes on LP64.
+        width = ctypes.sizeof(ctypes.c_long) if rfmt.value == 32 else 1
+        return ctypes.string_at(data, nitems.value * width)
+    finally:
+        lib.XFree(data)
+
+def _xchildren(lib, dpy, win):
+    rret = ctypes.c_long()
+    pret = ctypes.c_long()
+    wins = ctypes.POINTER(ctypes.c_long)()
+    nwins = ctypes.c_uint()
+    if not lib.XQueryTree(dpy, win, ctypes.byref(rret),
+                          ctypes.byref(pret), ctypes.byref(wins),
+                          ctypes.byref(nwins)):
+        return []
+    try:
+        return [wins[i] for i in range(nwins.value)]
+    finally:
+        lib.XFree(wins)
+
+def _xtoplevels(lib, dpy, root):
+    out = []
+    for win in _xchildren(lib, dpy, root):
+        out.append(win)
+        # Reparenting WMs wrap clients in a frame.
+        out.extend(_xchildren(lib, dpy, win))
+    return out
+
+def _xwindow_pid(lib, dpy, win, atom):
+    raw = _xprop(lib, dpy, win, atom)
+    if not raw or len(raw) < ctypes.sizeof(ctypes.c_long):
+        return None
+    return ctypes.c_ulong.from_buffer_copy(raw).value & 0xFFFFFFFF
+
+def _xwindow_title(lib, dpy, win, atom):
+    return _xprop(lib, dpy, win, atom) or b""
 
 class _XCreateWatcher:
     """Watch root CreateNotify for a registered QEMU PID.
@@ -386,7 +386,7 @@ class _XCreateWatcher:
         self._class_atom = self.lib.XInternAtom(self.dpy, b"WM_CLASS", False)
         self._lock = threading.Lock()
         self._entries = {}
-        self._candidates = {}
+        self._candidates = set()
         self._adopted = set()
         self._wake_r, self._wake_w = os.pipe()
         os.set_blocking(self._wake_r, False)
@@ -464,7 +464,7 @@ class _XCreateWatcher:
                     dev = ctypes.cast(
                         buf, ctypes.POINTER(_XDestroyWindowEvent)).contents
                     with self._lock:
-                        self._candidates.pop(dev.window, None)
+                        self._candidates.discard(dev.window)
 
     def _scan(self):
         for win in self._root_children():
@@ -483,7 +483,7 @@ class _XCreateWatcher:
             # Do not install property masks on every window on the display.
             return
         with self._lock:
-            self._candidates[win] = time.monotonic()
+            self._candidates.add(win)
         self.lib.XSelectInput(self.dpy, win,
                               _PROPERTY_CHANGE_MASK | _STRUCTURE_NOTIFY_MASK)
         self._check(win)
@@ -502,78 +502,33 @@ class _XCreateWatcher:
         if title and not title.startswith(prefix):
             return
         if not title:
-            size = _window_size(self.lib, self.dpy, win)
+            size = _window_geometry(self.lib, self.dpy, win)
             if not size or size[0] < 64 or size[1] < 64:
                 return
         with self._lock:
             if win in self._adopted:
                 return
             self._adopted.add(win)
-            self._candidates.pop(win, None)
+            self._candidates.discard(win)
         try:
             callback(win, width, height)
         except Exception as e:
             log.debug("Create watcher callback failed: %s", e)
 
-    def _children(self, win):
-        rret = ctypes.c_long()
-        pret = ctypes.c_long()
-        wins = ctypes.POINTER(ctypes.c_long)()
-        nwins = ctypes.c_uint()
-        if not self.lib.XQueryTree(self.dpy, win, ctypes.byref(rret),
-                                   ctypes.byref(pret), ctypes.byref(wins),
-                                   ctypes.byref(nwins)):
-            return []
-        try:
-            return [wins[i] for i in range(nwins.value)]
-        finally:
-            self.lib.XFree(wins)
-
     def _root_children(self):
-        out = []
-        for win in self._children(self.root):
-            out.append(win)
-            # Reparenting WMs wrap clients in a frame.
-            out.extend(self._children(win))
-        return out
-
-    def _prop(self, win, atom):
-        rtype = ctypes.c_ulong()
-        rfmt = ctypes.c_int()
-        nitems = ctypes.c_ulong()
-        after = ctypes.c_ulong()
-        data = ctypes.c_void_p()
-        if self.lib.XGetWindowProperty(
-                self.dpy, win, atom, 0, 128, 0, 0,
-                ctypes.byref(rtype), ctypes.byref(rfmt),
-                ctypes.byref(nitems), ctypes.byref(after),
-                ctypes.byref(data)) != 0 or not data:
-            return None
-        try:
-            width = (ctypes.sizeof(ctypes.c_long)
-                     if rfmt.value == 32 else 1)
-            return ctypes.string_at(data, nitems.value * width)
-        finally:
-            self.lib.XFree(data)
+        return _xtoplevels(self.lib, self.dpy, self.root)
 
     def _window_pid(self, win):
-        raw = self._prop(win, self._pid_atom)
-        if not raw or len(raw) < ctypes.sizeof(ctypes.c_long):
-            return None
-        return ctypes.c_ulong.from_buffer_copy(raw).value & 0xFFFFFFFF
+        return _xwindow_pid(self.lib, self.dpy, win, self._pid_atom)
 
     def _window_title(self, win):
-        raw = self._prop(win, self._name_atom)
-        return raw or b""
+        return _xwindow_title(self.lib, self.dpy, win, self._name_atom)
 
     def _window_class(self, win):
-        raw = self._prop(win, self._class_atom)
-        return raw or b""
-
+        return _xprop(self.lib, self.dpy, win, self._class_atom) or b""
 
 _create_watcher = None
 _create_watcher_lock = threading.Lock()
-
 
 def get_create_watcher():
     global _create_watcher
@@ -589,7 +544,6 @@ def get_create_watcher():
             _create_watcher = False
             return None
         return _create_watcher
-
 
 class GtkEmbedSpiceViewer(SpiceViewer):
     """SPICE session with QEMU's GTK window as the video surface."""
@@ -620,40 +574,14 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         self._create_spice_session()
         self._open_spice()
 
-    ###################
-    # Private helpers #
-    ###################
-
     def _create_spice_session(self):
         if self._spice_session is not None:
             return
         if _vw.SPICE_GTK_IMPORT_ERROR:
             log.warning("SPICE not available: %s", _vw.SPICE_GTK_IMPORT_ERROR)
             return
-
         try:
-            session = _vw.SpiceClientGLib.Session()
-            _vw.SpiceClientGLib.set_session_option(session)
-            gtk_session = _vw.SpiceClientGtk.GtkSession.get(session)
-            gtk_session.set_property("auto-clipboard", True)
-            _vw._SIGS.connect(session, "channel-new", self._channel_new_cb)
-            self._spice_session = session
-
-            try:
-                self._usbdev_manager = \
-                    _vw.SpiceClientGLib.UsbDeviceManager.get(session)
-                _vw._SIGS.connect(self._usbdev_manager, "auto-connect-failed",
-                                  self._usbdev_redirect_error)
-                _vw._SIGS.connect(self._usbdev_manager, "device-error",
-                                  self._usbdev_redirect_error)
-                from .. import usb_redirect
-                usb_redirect.ensure_cache(self._usbdev_manager)
-                if self.config.get_auto_usbredir():
-                    gtk_session.set_property("auto-usbredir", True)
-            except Exception:
-                self._usbdev_manager = None
-                log.debug("Error initializing spice usb device manager",
-                          exc_info=True)
+            SpiceViewer._create_spice_session(self)
         except Exception as e:
             log.error("Failed to create SPICE session: %s", e)
 
@@ -665,11 +593,6 @@ class GtkEmbedSpiceViewer(SpiceViewer):
                     break
         except Exception:
             pass
-
-    def _init_display(self):
-        display = Gtk.DrawingArea()
-        display.set_size_request(640, 480)
-        self._set_display(display)
 
     def _get_spice_fd_for_open(self):
         if self._spice_gidx is None:
@@ -727,16 +650,7 @@ class GtkEmbedSpiceViewer(SpiceViewer):
 
         SpiceViewer._channel_new_cb(self, session, channel)
 
-    def _agent_connected_cb(self, src, val):
-        if val:
-            self.emit("agent-connected")
-
-    ##################################
-    # GTK window discovery/reparent #
-    ##################################
-
     def _init_gtk_display_reparent(self):
-        self._init_display()
         self._qemu_pid = self._discover_qemu_pid()
         self._create_gtk_display_widget()
         self._register_create_watcher()
@@ -854,7 +768,7 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         # Re-discover both every tick: a domain restart gives QEMU a new
         # PID, hence a new window XID.
         pid = self._discover_qemu_pid() or self._qemu_pid
-        xid = self._find_qemu_window_xid(pid) if pid else None
+        xid = self._find_qemu_window_xid_raw(pid) if pid else None
         if not xid:
             return True
         self._qemu_pid = pid
@@ -865,9 +779,6 @@ class GtkEmbedSpiceViewer(SpiceViewer):
             return False
         self._qemu_xid = None
         return True
-
-    def _find_qemu_window_xid(self, pid):
-        return self._find_qemu_window_xid_raw(pid)
 
     def _create_gtk_display_widget(self):
         self._gtk_viewport = Gtk.Viewport()
@@ -887,10 +798,9 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         self.emit("add-display-widget", self._gtk_viewport)
 
         self._hook_viewport_resize(self._gtk_viewport)
-        self._drawing_area.connect("focus-in-event", self._on_console_focus_event)
-        self._drawing_area.connect("button-press-event", self._on_console_focus_event)
-        self._gtk_viewport.connect("focus-in-event", self._on_console_focus_event)
-        self._gtk_viewport.connect("button-press-event", self._on_console_focus_event)
+        for widget in (self._drawing_area, self._gtk_viewport):
+            widget.connect("focus-in-event", self._on_console_focus_event)
+            widget.connect("button-press-event", self._on_console_focus_event)
 
     def _embed_container(self, lib, xd, gwin, w, h):
         """A plain X container inside the viewport, sized by us.
@@ -936,7 +846,7 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         alloc = viewport.get_allocation()
         w = alloc.width if alloc.width > 1 else 640
         h = alloc.height if alloc.height > 1 else 480
-        with xerr_guard():
+        with _XerrGuard():
             xd = _xdisplay(viewport.get_display())
             if not xd:
                 return False
@@ -985,16 +895,6 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         self._toplevel_focus_hooked = True
 
     def _hook_viewport_resize(self, viewport):
-        old = self._resize_widget
-        if old is not None and old is not viewport:
-            try:
-                old.disconnect_by_func(self._on_viewport_size_allocate)
-            except TypeError:
-                pass
-        try:
-            viewport.disconnect_by_func(self._on_viewport_size_allocate)
-        except TypeError:
-            pass
         viewport.connect("size-allocate", self._on_viewport_size_allocate)
         self._resize_widget = viewport
 
@@ -1010,7 +910,7 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         if alloc.width <= 1 or alloc.height <= 1:
             return
         lib = _xlib()
-        with xerr_guard():
+        with _XerrGuard():
             xd = _xdisplay(viewport.get_display())
             if not xd:
                 return
@@ -1026,7 +926,7 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         try:
             time.sleep(0.01)
             lib = _xlib()
-            with xerr_guard():
+            with _XerrGuard():
                 xd = _xdisplay(widget.get_display())
                 if not xd:
                     return False
@@ -1072,9 +972,9 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         try:
             viewport = self._gtk_viewport
             lib = _xlib()
-            with xerr_guard():
+            with _XerrGuard():
                 xd = _xdisplay(viewport.get_display()) if viewport else None
-                if xd and _window_alive(lib, xd, self._qemu_xid):
+                if xd and _window_geometry(lib, xd, self._qemu_xid) is not None:
                     # Hand the window back to root before our tree dies.
                     lib.XChangeSaveSet(xd, self._qemu_xid, _SETMODE_DELETE)
                     lib.XUnmapWindow(xd, self._qemu_xid)
@@ -1103,62 +1003,19 @@ class GtkEmbedSpiceViewer(SpiceViewer):
             log.error("Could not open X display for QEMU window search")
             return None
         try:
-            with xerr_guard():
+            with _XerrGuard():
                 root = lib.XDefaultRootWindow(disp)
                 pid_atom = lib.XInternAtom(disp, b"_NET_WM_PID", True)
                 name_atom = lib.XInternAtom(disp, b"WM_NAME", True)
                 if not pid_atom or not name_atom:
                     return None
 
-                def _prop(win, atom):
-                    rtype = ctypes.c_ulong()
-                    rfmt = ctypes.c_int()
-                    nitems = ctypes.c_ulong()
-                    after = ctypes.c_ulong()
-                    data = ctypes.c_void_p()
-                    if lib.XGetWindowProperty(
-                            disp, win, atom, 0, 128, 0, 0,
-                            ctypes.byref(rtype), ctypes.byref(rfmt),
-                            ctypes.byref(nitems), ctypes.byref(after),
-                            ctypes.byref(data)) != 0 or not data:
-                        return None
-                    try:
-                        # Format 32 is an array of long, 8 bytes on LP64.
-                        width = (ctypes.sizeof(ctypes.c_long)
-                                 if rfmt.value == 32 else 1)
-                        return ctypes.string_at(data, nitems.value * width)
-                    finally:
-                        lib.XFree(data)
-
-                def _children(win):
-                    rret = ctypes.c_long()
-                    pret = ctypes.c_long()
-                    wins = ctypes.POINTER(ctypes.c_long)()
-                    nwins = ctypes.c_uint()
-                    if lib.XQueryTree(disp, win, ctypes.byref(rret),
-                                      ctypes.byref(pret), ctypes.byref(wins),
-                                      ctypes.byref(nwins)) == 0:
-                        return []
-                    try:
-                        return [wins[i] for i in range(nwins.value)]
-                    finally:
-                        lib.XFree(wins)
-
-                toplevels = []
-                for win in _children(root):
-                    toplevels.append(win)
-                    # Reparenting WMs wrap clients in a frame.
-                    toplevels.extend(_children(win))
-
+                toplevels = _xtoplevels(lib, disp, root)
                 prefix = ("QEMU (%s)" % self._vm.get_name()).encode()
                 for win in toplevels:
-                    raw_pid = _prop(win, pid_atom)
-                    # Format 32 data is an array of long, 8 bytes on LP64.
-                    if (not raw_pid or len(raw_pid) < ctypes.sizeof(ctypes.c_long)
-                            or ctypes.c_ulong.from_buffer_copy(
-                                raw_pid).value & 0xFFFFFFFF != pid):
+                    if _xwindow_pid(lib, disp, win, pid_atom) != pid:
                         continue
-                    title = _prop(win, name_atom)
+                    title = _xwindow_title(lib, disp, win, name_atom)
                     # Never attach to QEMU's 10x10 helper windows.
                     if title and title.startswith(prefix):
                         return int(win)
@@ -1168,10 +1025,6 @@ class GtkEmbedSpiceViewer(SpiceViewer):
             return None
         finally:
             lib.XCloseDisplay(disp)
-
-    #########################
-    # Viewer API overrides #
-    #########################
 
     def _is_open(self):
         return self._reparented and self._qemu_xid is not None
@@ -1188,13 +1041,6 @@ class GtkEmbedSpiceViewer(SpiceViewer):
 
     def _open_host(self):
         # Session and fd are opened eagerly; DisplayChannel drives reparent.
-        pass
-
-    def _open_fd(self, fd):
-        if fd is not None and self._spice_session:
-            self._spice_session.open_fd(fd)
-
-    def _connect_display_signals(self):
         pass
 
     def _set_grab_keys(self, keys):
@@ -1216,9 +1062,6 @@ class GtkEmbedSpiceViewer(SpiceViewer):
             log.debug("send-key failed: %s", e)
             return False
         return True
-
-    def _set_username(self, cred):
-        pass
 
     def _set_password(self, cred):
         pass
@@ -1242,9 +1085,9 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         if self._reparented and self._qemu_xid:
             try:
                 lib = _xlib()
-                with xerr_guard():
+                with _XerrGuard():
                     xd = _xdisplay(self._gtk_viewport.get_display())
-                    size = _window_size(lib, xd, self._qemu_xid) if xd else None
+                    size = _window_geometry(lib, xd, self._qemu_xid) if xd else None
                 if size and size[0] > 1 and size[1] > 1:
                     return size
             except Exception:

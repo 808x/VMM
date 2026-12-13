@@ -1,17 +1,5 @@
 #!/bin/bash
-# Helpers shared by the tool scripts under tools/<page>/.
-# Sourced, never executed.  The caller exports:
-#
-#   VMM_ROOT    program tree (install.sh's DIR)
-#   VMM_PREFIX  install prefix
-#   VMM_SRC     source cache
-#   VMM_BUILD   build/download root
-#   VMM_STATE   state directory
-#
-# Tool scripts are plain programs: no TUI, no colours, no prompts.  Anything
-# that must be root is run through the installer, which is why the record
-# carries SUDO.
-
+# Shared tool helpers.  Callers export VMM_ROOT/PREFIX/SRC/BUILD/STATE.
 # Logging is shared but not rigid: install.sh sets the c_* colours before it
 # renders the TUI, while tool scripts and build.sh leave them unset and get
 # plain output.  One implementation, two presentations.
@@ -23,12 +11,35 @@ section() {
         "${c_bold:-}${c_cyan:-}" "${c_reset:-}" "${c_bold:-}" "$*" "${c_reset:-}"
 }
 
+declare -A VMM_HEADER_CACHE=()
+
 header_field() {
+    local file="$1" key="$2" line val ck="$1|$2"
+    if [ -n "${VMM_HEADER_CACHE[$ck]+x}" ]; then
+        printf '%s\n' "${VMM_HEADER_CACHE[$ck]}"
+        return 0
+    fi
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        case "$line" in
+            "# $key:"*) val="${line#*"$key":}"; val="${val# }"
+                VMM_HEADER_CACHE[$ck]=$val
+                printf '%s\n' "$val"
+                return 0 ;;
+            "#"*|"") ;;
+            *) break ;;
+        esac
+    done < "$file"
+    VMM_HEADER_CACHE[$ck]=""
+    return 0
+}
+
+header_field_all() {
     local file="$1" key="$2" line val
     while IFS= read -r line; do
         line="${line%$'\r'}"
         case "$line" in
-            "# $key:"*) val="${line#*"$key":}"; printf '%s\n' "${val# }"; return 0 ;;
+            "# $key:"*) val="${line#*"$key":}"; printf '%s\n' "${val# }" ;;
             "#"*|"") ;;
             *) return 0 ;;
         esac
@@ -113,11 +124,7 @@ build_usage() {
     cat <<EOF
 usage: tools/build.sh COMMAND
 
-  --list-engines                 CLI_PREFIX|ENGINE|VAR
-  --list                         KIND|PAGE|FLAG|NAME|DESC|DEPS|PATH|TICK|POST|SUDO
-  --list-builds ENGINE           MODE|LABEL|DESCRIPTION|PATHKIND
-  --list-patches ENGINE          FLAG|NAME|DESC|DEPS|TICK|PATH
-  --query FIELD ENGINE FLAGS     FIELD: path|name|desc|deps|tick
+  --list                         TUI unit records
   build ENGINE --patch=FLAGS     apply patches and build
   dxvk                           build the dxvk-native tarball
 
@@ -132,7 +139,6 @@ VMM_JOBS, VMM_CFLAGS, VMM_CXXFLAGS) plus the upstreams.conf locks.
 EOF
 }
 
-# ---------------------------------------------------------------------------
 # Rolling build-log window.  One writer (the renderer) owns the TTY; the
 # build subprocess writes only to its log file.  Non-TTY terminals get plain
 # output, and VMM_LOGWIN=0 forces that fallback explicitly.

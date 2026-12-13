@@ -26,6 +26,16 @@ pkg_snapshot() {
     esac | sort -u
 }
 
+pkg_install() {
+    local pkgs="$1" fallback="$2"
+    case "$(distro_id)" in
+        *arch*) as_root pacman -S --needed --noconfirm $pkgs ;;
+        *debian*|*ubuntu*) as_root apt-get update && as_root apt-get install -y $pkgs ;;
+        *fedora*|*rhel*|*centos*) as_root dnf install -y $pkgs ;;
+        *) die "$fallback" ;;
+    esac
+}
+
 record_new_deps() {
     local before="$1" after="$2" target="$3" label="$4"
     local newf="$target.tmp.new"
@@ -44,10 +54,19 @@ record_new_deps() {
     note "recorded $(wc -l < "$target") package(s) added by $label"
 }
 
-# ---------------------------------------------------------------- probes
-
 pkg_missing=()
 pkg_check() { pkg-config --exists "$1" 2>/dev/null || pkg_missing+=("$1"); }
+
+gi_check() {
+    python3 - "$1" <<'PY' 2>/dev/null || pkg_missing+=("python:gi")
+import sys
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("LibvirtGLib", "1.0")
+if len(sys.argv) > 1 and sys.argv[1]:
+    gi.require_version(sys.argv[1], "3.0")
+PY
+}
 
 deps_check() {
     local c
@@ -58,11 +77,7 @@ deps_check() {
              x11 vulkan libusb-1.0 libevdev pciaccess sdl3 sdl2 glfw3; do
         pkg_check "$p"
     done
-    python3 - <<'PY' 2>/dev/null || pkg_missing+=("python:gi")
-import gi
-gi.require_version("Gtk", "3.0")
-gi.require_version("LibvirtGLib", "1.0")
-PY
+    gi_check ""
     python3 -c 'import yaml' 2>/dev/null || pkg_missing+=("python:yaml")
 }
 
@@ -73,11 +88,7 @@ vm_deps_check() {
     done
     pkg_check glib-2.0
     pkg_check gtk+-3.0
-    python3 - <<'PY' 2>/dev/null || pkg_missing+=("python:gi")
-import gi
-gi.require_version("Gtk", "3.0")
-gi.require_version("LibvirtGLib", "1.0")
-PY
+    gi_check ""
 }
 
 ovmf_deps_check() {
@@ -117,12 +128,7 @@ runtime_deps_check() {
        [ ! -x /usr/sbin/libvirtd ] && [ ! -x /usr/bin/libvirtd ]; then
         pkg_missing+=("libvirtd")
     fi
-    python3 - <<'PY' 2>/dev/null || pkg_missing+=("python:gi")
-import gi
-gi.require_version("Gtk", "3.0")
-gi.require_version("LibvirtGLib", "1.0")
-gi.require_version("SpiceClientGtk", "3.0")
-PY
+    gi_check SpiceClientGtk
     local so cache
     cache=$(ld_cache) || cache=""
     for so in libgtk-3.so.0 libspice-client-gtk-3.0.so.5 \
@@ -148,8 +154,6 @@ missing_count() {
     printf '%s' "${#pkg_missing[@]}"
 }
 
-# ---------------------------------------------------------------- install
-
 install_build_deps() {
     local id pkgs before after
     id=$(distro_id)
@@ -161,7 +165,6 @@ install_build_deps() {
                   mesa vulkan-icd-loader vulkan-headers libx11 libxkbcommon gettext
                   libxml2 python-gobject python-cairo python-yaml libvirt libvirt-glib python-docutils
                   gtksourceview4 vte3 nasm acpica sdl3 sdl2 glfw glslang"
-            as_root pacman -S --needed --noconfirm $pkgs
             ;;
         *debian*|*ubuntu*)
             pkgs="build-essential git curl meson ninja-build pkg-config python3 python3-venv
@@ -172,7 +175,6 @@ install_build_deps() {
                   gir1.2-spiceclientgtk-3.0 libvirt-daemon-system libvirt-clients
                   gir1.2-gtksource-4 gir1.2-vte-2.91 python3-docutils nasm acpica-tools
                   libsdl3-dev libsdl2-dev libglfw3-dev glslang-tools"
-            as_root apt-get update && as_root apt-get install -y $pkgs
             ;;
         *fedora*|*rhel*|*centos*)
             pkgs="gcc gcc-c++ git curl meson ninja-build pkgconf python3-devel glib2-devel
@@ -182,10 +184,10 @@ install_build_deps() {
                   libxml2-devel python3-gobject python3-cairo python3-pyyaml libvirt-devel
                   libvirt-glib-devel gtksourceview4 python3-docutils nasm acpica-tools
                   SDL3-devel SDL2-devel glfw-devel glslang"
-            as_root dnf install -y $pkgs
             ;;
         *) die "unknown distro; install meson, gtk3, spice, virgl and python-gi manually" ;;
     esac
+    pkg_install "$pkgs" "unknown distro; install meson, gtk3, spice, virgl and python-gi manually"
     after=$(pkg_snapshot)
     record_new_deps "$before" "$after" "$deps_state" "deps"
 }
@@ -200,7 +202,6 @@ install_runtime_deps() {
                   libpciaccess libdrm libepoxy mesa vulkan-icd-loader libx11
                   libxkbcommon libxml2 libvirt libvirt-glib gtksourceview4 vte3
                   sdl3 sdl2 glfw pixman zlib libslirp"
-            as_root pacman -S --needed --noconfirm $pkgs
             ;;
         *debian*|*ubuntu*)
             pkgs="python3 python3-gi python3-cairo gir1.2-gtk-3.0
@@ -210,7 +211,6 @@ install_runtime_deps() {
                   libepoxy0 libgbm1 libvulkan1 libx11-6 libxkbcommon0 libxml2
                   libvirt-daemon-system libvirt-clients libsdl3-0 libsdl2-2.0-0
                   libglfw3 libpixman-1-0 libslirp0 zlib1g"
-            as_root apt-get update && as_root apt-get install -y $pkgs
             ;;
         *fedora*|*rhel*|*centos*)
             pkgs="python3 python3-gobject python3-cairo gtk3 spice-gtk libusb1 libevdev
@@ -218,10 +218,10 @@ install_runtime_deps() {
                   libxkbcommon libxml2 libvirt libvirt-daemon-kvm
                   libvirt-daemon-config-network libvirt-glib gtksourceview4
                   vte291 SDL2 SDL3 glfw pixman zlib libslirp"
-            as_root dnf install -y $pkgs
             ;;
         *) die "unknown distro; install GTK3, python3-gi, libvirt and Vulkan manually" ;;
     esac
+    pkg_install "$pkgs" "unknown distro; install GTK3, python3-gi, libvirt and Vulkan manually"
     after=$(pkg_snapshot)
     record_new_deps "$before" "$after" "$runtime_state" "runtime deps"
 }

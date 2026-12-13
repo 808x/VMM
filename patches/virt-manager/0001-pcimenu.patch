@@ -4,6 +4,7 @@
 # VMM_DESC: Curated PCI redirect submenu and device picker
 # VMM_TICK: yes
 # VMM_INSTALL: modules/pci_redirect.py:virtManager
+# VMM_INSTALL: modules/menu_error.py:virtManager
 --- a/virtManager/vmmenu.py
 +++ b/virtManager/vmmenu.py
 @@ -5,9 +5,12 @@
@@ -176,7 +177,7 @@
 +
 +        from . import pci_redirect
 +
-+        pci_redirect.show_pci_redirect_dialog(self.vm, self.topwin, self.err)
++        pci_redirect.show_pci_redirect_dialog(self.vm, self.topwin)
 +        self._console_refresh_can_pci()
 +
      def _take_screenshot(self):

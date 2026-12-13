@@ -1,73 +1,7 @@
 #!/bin/bash
-# VMM engine tool: engines, build modes, patch discovery, patch application
-# and the actual builds.  install.sh is the only caller and is the only file
-# that knows about hosts, prefixes, launchers and the TUI; this file knows
-# nothing about any of that.
-#
-# Queries (read-only, no side effects):
-#   tools/build.sh --list-engines
-#       CLI_PREFIX|ENGINE|VAR
-#   tools/build.sh --list-builds ENGINE
-#       MODE|LABEL|DESCRIPTION|PATHKIND      (PATHKIND: -, path, path2)
-#   tools/build.sh --list-patches ENGINE
-#       FLAG|NAME|DESC|DEPS|TICK|RELATIVE_PATH
-#   tools/build.sh --list-units
-#       KIND|PAGE|FLAG|NAME|DESC|DEPS|PATH|TICK|POST|SUDO
-#   tools/build.sh --resolve-units PAGE FLAGS       (full closure, page:flag)
-#   tools/build.sh --query FIELD ENGINE FLAG[,FLAG...]
-#       FIELD: path|name|desc|deps|tick
-#
-# Actions:
-#   tools/build.sh build ENGINE --patch=FLAG[,FLAG...]
-#   tools/build.sh dxvk                 (prints the tarball path)
-#   tools/build.sh reims-vendored       (prints the tarball path)
-#
-# Environment (exported by install.sh):
-#   VMM_SRC      source cache root
-#   VMM_BUILD    build output root
-#   VMM_PREFIX   install prefix
-#   VMM_JOBS     parallel jobs
-#   VMM_CFLAGS, VMM_CXXFLAGS
-#   VMM_OFFLINE  1 = never touch the network
-# Optional overrides (derived from upstreams.conf otherwise):
-#   VMM_QEMU_SRC VMM_VM_SRC VMM_VIRGL_SRC VMM_EDK2_SRC VMM_OVMF_OUT
-#   VMM_DXVK_SRC VMM_DXVK_LOCK VMM_DXVK_URL VMM_DXVK_TARBALL
-#
-# Patch metadata lives in the leading comment block of each file under
-# patches/<engine>/.  Recognised keys:
-#   VMM_FLAG    required, the value passed on --patch=
-#   VMM_NAME    required, TUI label
-#   VMM_DESC    TUI description
-#   VMM_DEPS    comma separated dependencies ("-" for none).  A bare flag
-#             means the same page; page:flag names any other unit.  deps are
-#             layered by share/units/deps.conf so patch files stay untouched.
-#   VMM_TICK    yes = ticked by default
-#   VMM_SOURCE  upstreams.conf key to check out before running a .sh
-#   VMM_INSTALL SRC:DEST — extra file to install after a virt-manager build
-#
-# One unit record describes every build input:
-#   KIND|PAGE|FLAG|NAME|DESC|DEPS|PATH|TICK|POST|SUDO
-# Existing kinds are patch and tool; artifact (share/artifacts/*.art) and
-# source (share/sources/*.src) add vendored tarballs and upstream checkouts.
-# VMM_INSTALL header lines are surfaced as install units.  unit_resolve walks
-# the whole graph; unit_run dispatches by kind.  Cross-page patch units are
-# never applied to the tree of the page that pulled them in.
-#
-# Artifact headers (share/artifacts/<name>.art):
-#   VMM_PAGE    unit page (vendor)
-#   VMM_FLAG    artifact name for --list-units
-#   VMM_NAME    human label
-#   VMM_DESC    human description
-#   VMM_DEPS    optional comma separated page:flag metadata dependencies
-#   VMM_OUT     repo-relative artifact path; @VERSION@ is a version placeholder
-#   VMM_CACHE   path = versioned filename is the key; hash = <file>.md5 sidecar
-#   VMM_KEY     default cache key ("patchset:page:flags" resolves a patch hash)
-#   VMM_SOURCE  upstreams.conf key the build step uses
-#   VMM_CMD     build function run only when the artifact is stale
-#   VMM_ROM     ROM copied by the reims artifact (shared with QEMU staging)
-#
-# Source headers (share/sources/<key>.src) use VMM_PAGE, VMM_FLAG, VMM_NAME,
-# VMM_DESC, VMM_SOURCE (upstreams.conf key) and VMM_MODE (overlay or artifact).
+# VMM engine/build tool.  CLI: tools/build.sh --help.
+# Metadata/env notes: docs/CODE-NOTES.md.
+
 set -eu
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -99,28 +33,18 @@ OVMF_VARS_PATHS=(
     "/usr/share/ovmf/x64/OVMF_VARS.4m.fd"
 )
 
-# ---------------------------------------------------------------- metadata
-
 # Print every value of KEY from the leading comment block of FILE.
-patch_list_field() {
-    local file="$1" key="$2" line val
-    while IFS= read -r line; do
-        line="${line%$'\r'}"
-        case "$line" in
-            "# $key:"*) val="${line#*"$key":}"; printf '%s\n' "${val# }" ;;
-            "#"*|"") ;;
-            *) return 0 ;;
-        esac
-    done < "$file"
-    return 0
-}
-
 # Artifacts use the same leading-comment headers as patches/tools, so one
 # field reader serves all three.  VMM_OUT/VMM_ROM are repo-relative paths.
-artifact_field() {
-    local name="${1:-}" key="${2:-}" file="$ARTIFACT_ROOT/$1.art"
-    [ -f "$file" ] || die "unknown artifact '$name'"
+root_field() {
+    local root="$1" ext="$2" label="$3" name="${4:-}" key="${5:-}" file
+    file="$root/$name.$ext"
+    [ -f "$file" ] || die "unknown $label '$name'"
     header_field "$file" "$key"
+}
+
+artifact_field() {
+    root_field "$ARTIFACT_ROOT" art artifact "${1:-}" "${2:-}"
 }
 
 artifact_path() {
@@ -149,75 +73,48 @@ artifact_rom() {
 # A key may be a literal, or "patchset:PAGE:FLAGS" for a hash of resolved
 # patches.  Callers with runtime-derived keys (lock overrides, custom patch
 # lists) pass the key explicitly to vendor_artifact instead.
-artifact_key() {
-    local spec="$2" rest eng flags
-    local -a rflags=()
-    local g
-    case "$spec" in
-        patchset:*)
-            rest="${spec#patchset:}"
-            eng="${rest%%:*}"
-            flags="${rest#*:}"
-            [ "$flags" = "$rest" ] && flags="fifo-virtio"
-            while IFS= read -r g; do
-                [ -n "$g" ] && rflags+=("$g")
-            done < <(patch_resolve "$eng" "$flags")
-            patchset_hash "$eng" "${rflags[@]}"
-            ;;
-        *) printf '%s\n' "$spec" ;;
-    esac
-}
 
 # Artifact units are a separate view: --list feeds the TUI, which must not
 # see vendor artifacts as selectable engine patches; --list-units shows them.
-artifact_scan() {
+scan_units() {
+    local root="$1" ext="$2" kind="$3" default_page="$4" require_page="$5"
     local f flag name desc hpage deps rel
-    [ -d "$ARTIFACT_ROOT" ] || return 0
+    [ -d "$root" ] || return 0
     while IFS= read -r f; do
         flag=$(header_field "$f" VMM_FLAG)
         name=$(header_field "$f" VMM_NAME)
         desc=$(header_field "$f" VMM_DESC)
         [ -n "$flag" ] && [ -n "$name" ] && [ -n "$desc" ] || continue
         hpage=$(header_field "$f" VMM_PAGE)
-        [ -n "$hpage" ] || die "$f: VMM_PAGE is required"
+        if [ -z "$hpage" ] && [ "$require_page" = 1 ]; then
+            die "$f: VMM_PAGE is required"
+        fi
+        hpage="${hpage:-$default_page}"
         deps=$(header_field "$f" VMM_DEPS)
         [ "$deps" = "-" ] && deps=""
         rel="${f#"$ROOT"/}"
-        unit_emit artifact "$hpage" "$flag" "$name" "$desc" "$deps" \
+        unit_emit "$kind" "$hpage" "$flag" "$name" "$desc" "$deps" \
             "$rel" no no no
-    done < <(find "$ARTIFACT_ROOT" -maxdepth 1 -name '*.art' -print |
-        LC_ALL=C sort)
+    done < <(find "$root" -maxdepth 1 -name "*.$ext" -print | LC_ALL=C sort)
+}
+
+artifact_scan() {
+    scan_units "$ARTIFACT_ROOT" art artifact "" 1
 }
 
 source_field() {
-    local name="${1:-}" key="${2:-}" file="$SOURCE_ROOT/$1.src"
-    [ -f "$file" ] || die "unknown source '$name'"
-    header_field "$file" "$key"
+    root_field "$SOURCE_ROOT" src source "${1:-}" "${2:-}"
 }
 
 source_scan() {
-    local f flag name desc hpage deps rel
-    [ -d "$SOURCE_ROOT" ] || return 0
-    while IFS= read -r f; do
-        flag=$(header_field "$f" VMM_FLAG)
-        name=$(header_field "$f" VMM_NAME)
-        desc=$(header_field "$f" VMM_DESC)
-        [ -n "$flag" ] && [ -n "$name" ] && [ -n "$desc" ] || continue
-        hpage=$(header_field "$f" VMM_PAGE)
-        [ -n "$hpage" ] || hpage=source
-        deps=$(header_field "$f" VMM_DEPS)
-        [ "$deps" = "-" ] && deps=""
-        rel="${f#"$ROOT"/}"
-        unit_emit source "$hpage" "$flag" "$name" "$desc" "$deps" \
-            "$rel" no no no
-    done < <(find "$SOURCE_ROOT" -maxdepth 1 -name '*.src' -print |
-        LC_ALL=C sort)
+    scan_units "$SOURCE_ROOT" src source source 0
 }
 
 # VMM_INSTALL header lines become install units.  Their flags are suffixed so
 # an install unit never shadows the patch unit that declares it.
 install_scan() {
     local f page flag line src dest rel
+    local -A seen=()
     [ -d "$PATCH_ROOT" ] || return 0
     while IFS= read -r f; do
         page="${f#"$PATCH_ROOT"/}"; page="${page%%/*}"
@@ -228,12 +125,14 @@ install_scan() {
             [ -n "$line" ] || continue
             src="${line%%:*}"; dest="${line#*:}"
             [ -n "$dest" ] || continue
+            [ -n "${seen[$page:$flag]:-}" ] && continue
+            seen[$page:$flag]=1
             # The patch -> install edge lives in share/units/deps.conf; no
             # reverse edge here, or the resolver would see a cycle.
             unit_emit install "$page" "$flag-install" "Install $src" \
                 "Extra module $src for $flag" "" \
                 "${rel%/*}/$src" no no no
-        done < <(patch_list_field "$f" VMM_INSTALL)
+        done < <(header_field_all "$f" VMM_INSTALL)
     done < <(find "$PATCH_ROOT" -mindepth 2 -maxdepth 2 -type f \
         \( -name '*.patch' -o -name '*.sh' \) -print | LC_ALL=C sort)
 }
@@ -252,8 +151,6 @@ unit_deps_overlay() {
         return 0
     done < "$file"
 }
-
-# ---------------------------------------------------------------- units
 
 # The record shared by patches, tools and build modes:
 #   KIND|PAGE|FLAG|NAME|DESC|DEPS|PATH|TICK|POST|SUDO
@@ -333,19 +230,15 @@ unit_scan_kind() {
 }
 
 # Link targets are engine data, resolved here so the UI never names a tag.
-ovmf_find_code() {
+ovmf_find_path() {
     local f
-    for f in "${OVMF_CODE_PATHS[@]}"; do
+    for f in "$@"; do
         [ -f "$f" ] && { printf '%s' "$f"; return 0; }
     done
 }
 
-ovmf_find_vars() {
-    local f
-    for f in "${OVMF_VARS_PATHS[@]}"; do
-        [ -f "$f" ] && { printf '%s' "$f"; return 0; }
-    done
-}
+ovmf_find_code() { ovmf_find_path "${OVMF_CODE_PATHS[@]}"; }
+ovmf_find_vars() { ovmf_find_path "${OVMF_VARS_PATHS[@]}"; }
 
 link_default() {
     case "$1:${2:-1}" in
@@ -387,28 +280,14 @@ bin_scan() {
 
 # Every unit, grouped by page: engine bins then patches, then host, then after.
 unit_list() {
-    local cli page var
-    while IFS='|' read -r cli page var; do
+    local page
+    while IFS='|' read -r _ page _; do
         [ -n "$page" ] || continue
         bin_scan "$page"
         unit_scan_page patch "$page" "$PATCH_ROOT"
     done < <(list_engines)
     unit_scan_page tool host "$TOOL_ROOT"
     unit_scan_page tool after "$TOOL_ROOT"
-}
-
-# ---------------------------------------------------------------- compat views
-
-patch_scan() {
-    local eng="${1:-}" out kind page flag name desc deps path tick post sudo
-    [ -n "$eng" ] || die "--list-patches needs an engine"
-    out=$(unit_scan_page patch "$eng" "$PATCH_ROOT") || exit 1
-    [ -n "$out" ] || return 0
-    while IFS='|' read -r kind page flag name desc deps path tick post sudo; do
-        [ -n "$kind" ] || continue
-        printf '%s|%s|%s|%s|%s|%s\n' \
-            "$flag" "$name" "$desc" "${deps:--}" "$tick" "$path"
-    done <<< "$out"
 }
 
 # One field lookup for any record kind/page/flag.  The scanners are the only
@@ -562,8 +441,6 @@ patch_resolve() {
     done < <(unit_resolve "$eng" "$@")
 }
 
-# ---------------------------------------------------------------- sources
-
 # Check out the upstreams.conf entry KEY under $VMM_SRC and print its path.
 source_checkout() {
     local key="${1:-}" url lock dir want
@@ -596,23 +473,34 @@ source_checkout() {
 # Make sure an engine's source tree exists: restore it from the cached
 # upstream tarball, or fall back to a checkout.  After a clean-sources run
 # this is the only thing standing between a build and a missing tree.
-source_ensure() {
-    local eng="$1" tree="$2" lock lock_file file tar
-    [ -d "$tree" ] && return 0
+source_archive() {
+    local eng="$1" allow_file="${2:-0}" lock lock_file file
     lock=$(conf_get "$eng" lock 2>/dev/null || true)
-    [ -n "$lock" ] || return 0
+    [ -n "$lock" ] || return 1
     lock_file=$(conf_get "$eng" lock_file 2>/dev/null || true)
-    [ -n "$lock_file" ] || {
+    if [ -z "$lock_file" ] && [ "$allow_file" = 1 ]; then
         file=$(conf_get "$eng" file 2>/dev/null || true)
         [ -n "$file" ] && lock_file=$(basename "$file")
-    }
+    fi
     [ -n "$lock_file" ] || lock_file="$lock.tar.gz"
-    tar="$VMM_BUILD/downloads/$lock_file"
+    printf '%s\n' "$VMM_BUILD/downloads/$lock_file"
+}
+
+source_untar() {
+    local tar="$1" tree="$2" reset="${3:-0}"
+    [ "$reset" = 1 ] && rm -rf "$tree"
+    mkdir -p "$tree"
+    tar xf "$tar" -C "$tree" --strip-components=1
+    git init -q "$tree"
+}
+
+source_ensure() {
+    local eng="$1" tree="$2" tar
+    [ -d "$tree" ] && return 0
+    tar=$(source_archive "$eng" 1) || return 0
     if [ -f "$tar" ]; then
-        note "$eng: restoring source from $lock_file"
-        mkdir -p "$tree"
-        tar xf "$tar" -C "$tree" --strip-components=1
-        git init -q "$tree"
+        note "$eng: restoring source from $(basename "$tar")"
+        source_untar "$tar" "$tree" 0
         return 0
     fi
     local got
@@ -629,56 +517,27 @@ source_ensure() {
 # what produces fuzz and .rej files.  The source tarball is the canonical
 # starting point, so this works without network access.
 source_reset() {
-    local eng="$1" tree="$2" lock lock_file tar
-    lock=$(conf_get "$eng" lock 2>/dev/null || true)
-    [ -n "$lock" ] || return 0
-    lock_file=$(conf_get "$eng" lock_file 2>/dev/null || true)
-    [ -n "$lock_file" ] || lock_file="$lock.tar.gz"
-    tar="$VMM_BUILD/downloads/$lock_file"
+    local eng="$1" tree="$2" tar
+    tar=$(source_archive "$eng" 0) || return 0
     [ -f "$tar" ] || return 0
-    note "$eng: resetting source from $lock_file"
-    rm -rf "$tree"
-    mkdir -p "$tree"
-    tar xf "$tar" -C "$tree" --strip-components=1
-    git init -q "$tree"
+    note "$eng: resetting source from $(basename "$tar")"
+    source_untar "$tar" "$tree" 1
 }
 
-# ---------------------------------------------------------------- patches
-
-# A vendored artifact's cache key lives in a sibling <file>.md5.  Any artifact
-# can use this; the name says what it belongs to, no per-artifact scheme.
-vendor_cache_ok() {
-    local file="$1" want="$2"
-    [ -f "$file" ] && [ -f "$file.md5" ] && [ "$(cat "$file.md5")" = "$want" ]
-}
-
-vendor_cache_mark() {
-    local file="$1" want="$2"
-    mkdir -p "$(dirname "$file")"
-    printf '%s\n' "$want" > "$file.md5"
-}
-
-# Build/fetch the artifact declared in share/artifacts/<name>.art and print
-# its path.  OUT and KEY default to VMM_OUT/VMM_KEY in the header; callers
-# with runtime-derived values (version overrides, custom patch lists) pass
-# them explicitly.  Only a stale artifact runs VMM_CMD.  Hash-cached artifacts
-# use the <file>.md5 sidecar; path-cached ones are keyed by their versioned
-# filename and keep the historic no-sidecar behaviour.
+# Build/fetch share/artifacts/<name>.art and print its path.
 vendor_artifact() {
     local name="${1:-}" out="${2:-}" key="${3:-}" cmd cache
     cmd=$(artifact_field "$name" VMM_CMD)
     [ -n "$cmd" ] || die "$name: VMM_CMD is required"
     declare -F "$cmd" >/dev/null || die "$name: no build function '$cmd'"
     [ -n "$out" ] || out=$(artifact_out "$name")
-    [ -n "$key" ] ||
-        key=$(artifact_key "$name" "$(artifact_field "$name" VMM_KEY)")
     cache=$(artifact_field "$name" VMM_CACHE)
     case "${cache:-path}" in
         path)
             if [ -f "$out" ]; then printf '%s\n' "$out"; return 0; fi
             ;;
         hash)
-            if vendor_cache_ok "$out" "$key"; then
+            if [ -f "$out" ] && [ "$(cat "$out.md5" 2>/dev/null)" = "$key" ]; then
                 printf '%s\n' "$out"
                 return 0
             fi
@@ -688,7 +547,10 @@ vendor_artifact() {
     VMM_ARTIFACT="$name" VMM_ARTIFACT_OUT="$out" VMM_ARTIFACT_KEY="$key" \
         "$cmd" || die "$name: build step '$cmd' failed"
     [ -f "$out" ] || die "$name: build step did not produce $out"
-    [ "${cache:-path}" = hash ] && vendor_cache_mark "$out" "$key"
+    if [ "${cache:-path}" = hash ]; then
+        mkdir -p "$(dirname "$out")"
+        printf '%s\n' "$key" > "$out.md5"
+    fi
     printf '%s\n' "$out"
 }
 
@@ -827,11 +689,9 @@ patch_install_extra() {
             install -m 0644 "$(dirname "$file")/$src" "$destroot/$dest/" ||
                 die "$eng/$g: cannot install $src into $dest"
             note "installed $src -> $dest"
-        done < <(patch_list_field "$file" VMM_INSTALL)
+        done < <(header_field_all "$file" VMM_INSTALL)
     done
 }
-
-# ---------------------------------------------------------------- dispatcher
 
 # Artifact units keep their own entry point so the existing environment
 # overrides (VMM_DXVK_TARBALL, VMM_REIMS_TARBALL, ...) stay in one place.
@@ -903,7 +763,7 @@ unit_run() {
 
 # Walk a closure in dependency order.  Same-page patches are grouped so the
 # generic patcher still applies/stamps them once; other kinds run in place.
-# Not yet called by build_engine: the engine functions still own staging.
+# build_engine dispatches through this for each engine.
 unit_closure_run() {
     local eng="$1" tree="${2:-}"; shift 2 || true
     local -a patches=()
@@ -922,8 +782,6 @@ unit_closure_run() {
     [ "${#patches[@]}" -gt 0 ] && patch_apply "$eng" "$tree" "${patches[@]}"
     return 0
 }
-
-# ---------------------------------------------------------------- queries
 
 list_engines() {
     printf 'qemu|qemu|qemu\n'
@@ -953,38 +811,10 @@ list_builds() {
     esac
 }
 
-query() {
-    local field="${1:-}" eng="${2:-}" list="${3:-}" g val rel
-    local oldifs="$IFS"
-    IFS=','
-    for g in $list; do
-        [ -n "$g" ] || continue
-        case "$field" in
-            path)
-                rel=$(patch_rel "$eng" "$g")
-                [ -n "$rel" ] || die "unknown $eng patch flag '$g'"
-                printf '%s\n' "$rel"
-                ;;
-            name|desc|deps|tick)
-                val=$(unit_row patch "$eng" "$g" "$field")
-                [ -n "$val" ] || die "unknown $eng patch flag '$g'"
-                printf '%s\n' "$val"
-                ;;
-            *) die "unknown query field '$field'" ;;
-        esac
-    done
-    IFS="$oldifs"
-}
-
-# ---------------------------------------------------------------- builds
-
 sanitize_cflags() {
-    VMM_CFLAGS="${VMM_CFLAGS:-}"
-    VMM_CXXFLAGS="${VMM_CXXFLAGS:-}"
-    VMM_CFLAGS=$(printf '%s' "$VMM_CFLAGS" |
-        sed 's/-fno-diagnostics-show-caret//g; s/-fno-diagnostics-show-source-lines//g; s/-fno-diagnostics-show-event-links//g')
-    VMM_CXXFLAGS=$(printf '%s' "$VMM_CXXFLAGS" |
-        sed 's/-fno-diagnostics-show-caret//g; s/-fno-diagnostics-show-source-lines//g; s/-fno-diagnostics-show-event-links//g')
+    local expr='s/-fno-diagnostics-show-caret//g; s/-fno-diagnostics-show-source-lines//g; s/-fno-diagnostics-show-event-links//g'
+    VMM_CFLAGS=$(printf '%s' "${VMM_CFLAGS:-}" | sed "$expr")
+    VMM_CXXFLAGS=$(printf '%s' "${VMM_CXXFLAGS:-}" | sed "$expr")
 }
 
 # The wrapper resolves runtime overrides and the versioned artifact path;
@@ -992,6 +822,12 @@ sanitize_cflags() {
 # when the artifact is stale.
 do_dxvk() {
     local lock build_dir out url ver
+    if [ -n "${VMM_DXVK_TARBALL:-}" ]; then
+        [ -f "$VMM_DXVK_TARBALL" ] ||
+            die "no such tarball: $VMM_DXVK_TARBALL"
+        printf '%s\n' "$VMM_DXVK_TARBALL"
+        return 0
+    fi
     : "${VMM_SRC:?VMM_SRC is not set}"
     lock="${VMM_DXVK_LOCK:-$(conf_get dxvk-native lock)}"
     build_dir="${VMM_BUILD:?VMM_BUILD is not set}"
@@ -1000,17 +836,9 @@ do_dxvk() {
     # Prefer the vendored prebuilt tarball: the locally built dxvk-native
     # has a different ABI/build and wedges vmvga's D3D9 path at boot.
     out=$(artifact_out dxvk-native "$ver")
-    out="${VMM_DXVK_TARBALL:-${out}}"
     [ -f "$out" ] || out="$build_dir/downloads/dxvk-native-$ver.tar.gz"
     url="${VMM_DXVK_URL:-$(conf_get dxvk-native url)}"
     [ -n "$url" ] || die "no dxvk-native URL (set VMM_DXVK_URL or edit upstreams.conf)"
-
-    if [ -n "${VMM_DXVK_TARBALL:-}" ]; then
-        [ -f "$VMM_DXVK_TARBALL" ] ||
-            die "no such tarball: $VMM_DXVK_TARBALL"
-        printf '%s\n' "$VMM_DXVK_TARBALL"
-        return 0
-    fi
     vendor_artifact dxvk-native "$out" "$ver"
 }
 
@@ -1236,12 +1064,11 @@ artifact_build_embed_shim() {
 }
 
 do_qemu() {
-    local patches="${1:-}" qsrc virgl reims=0
+    local patches="${1:-}" qsrc reims=0
     : "${VMM_PREFIX:?VMM_PREFIX is not set}"
     : "${VMM_SRC:?VMM_SRC is not set}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
     qsrc="${VMM_QEMU_SRC:-$VMM_SRC/qemu-$(conf_get qemu lock)}"
-    virgl="${VMM_VIRGL_SRC:-$VMM_SRC/virglrenderer}"
     case ",$patches," in
         *reims,*) reims=1 ;;
     esac
@@ -1459,7 +1286,7 @@ build_engine() {
     # Validate the full dependency graph before dispatch.  The stamp below
     # stays on the historical patch-only view so existing prefixes do not
     # rebuild; staging is still performed by the engine functions.
-    unit_resolve "$eng" "$patches" >/dev/null || exit 1
+    unit_resolve "$eng" "$patches" >/dev/null
 
     # Identity of this build: engine, requested flags, patch contents and the
     # upstream lock.  No prefix path, so a moved prefix keeps its stamp.
@@ -1505,36 +1332,11 @@ build_engine() {
     printf '%s\n' "$wanted" > "$stamp"
 }
 
-
 # All kinds in the one record shape.  --list (used by install.sh) deliberately
 # stays the old selectable view; this is the graph view for dry runs.
-unit_list_all() {
-    local cli page var dir
-    while IFS='|' read -r cli page var; do
-        [ -n "$page" ] || continue
-        bin_scan "$page"
-    done < <(list_engines)
-    for dir in "$PATCH_ROOT"/*; do
-        [ -d "$dir" ] || continue
-        page="${dir##*/}"
-        unit_scan_page patch "$page" "$PATCH_ROOT"
-    done
-    unit_scan_page tool host "$TOOL_ROOT"
-    unit_scan_page tool after "$TOOL_ROOT"
-    artifact_scan
-    source_scan
-    install_scan
-}
 
 case "${1:-}" in
-    --list-engines) list_engines ;;
     --list)         unit_list ;;
-    --list-units)   unit_list_all ;;
-    --resolve)      patch_resolve "${2:-}" "${3:-}" ;;
-    --resolve-units) unit_resolve "${2:-}" "${3:-}" ;;
-    --list-builds)  list_builds "${2:-}" ;;
-    --list-patches) patch_scan "${2:-}" ;;
-    --query)        query "${2:-}" "${3:-}" "${4:-}" ;;
     build)
         eng="${2:-}"
         shift 2 || true

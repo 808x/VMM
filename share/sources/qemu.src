@@ -4,4 +4,4 @@
 # VMM_DESC: Upstream QEMU checkout used by the qemu engine.
 # VMM_SOURCE: qemu
 # VMM_MODE: overlay
-# VMM_TREE: qemu-11.2.0-rc2
+# VMM_TREE: qemu-11.2.0-rc4

@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
         --define) DEFINE=1; shift ;;
         --sync) SYNC=1; shift ;;
         --list) LIST=1; shift ;;
-        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
@@ -179,7 +179,6 @@ xml_get() {
     local key=$1 file=$2
     case "$key" in
         NAME)       sed -n "s|.*<name>\([^<]*\)</name>.*|\1|p" "$file" | head -1 ;;
-        UUID)       sed -n "s|.*<uuid>\([^<]*\)</uuid>.*|\1|p" "$file" | head -1 ;;
         VCPUS)      sed -n "s|.*<vcpu[^>]*>\([^<]*\)</vcpu>.*|\1|p" "$file" | head -1 ;;
         MAXIMUMMEM) sed -n "s|.*<memory[^>]*>\([^<]*\)</memory>.*|\1|p" "$file" | head -1 ;;
         CURRENTMEM) sed -n "s|.*<currentMemory[^>]*>\([^<]*\)</currentMemory>.*|\1|p" "$file" | head -1 ;;
@@ -196,7 +195,7 @@ xml_get() {
 # fields are filled from the domain; commented fields are left alone.  Only
 # value nodes are rewritten, so devices and qemu:arg lines are preserved.
 sync_one() {
-    local fn="$1" name uuid xml tmp live_uuid key cur st saved
+    local fn="$1" name uuid xml tmp live_uuid key cur saved
     unset TEMPLATE NAME UUID DISK
     "$fn" || die "$fn failed"
     name=${NAME:-}
@@ -292,7 +291,7 @@ sync_one() {
 
 render_one() {
     local fn=$1 tmpl=$2 out=$3
-    local line tok val name skip_disk=0 skip_nic=0
+    local line tok val name
     local -a tokens=()
 
     # Rule 1 needs a clean slate: a stale global from the previous VM would
@@ -331,15 +330,10 @@ render_one() {
         else
             UUID=$(new_uuid)
             if $VIRSH dominfo "$NAME" >/dev/null 2>&1; then
-                local base=$NAME n=2 existing
-                existing=$($VIRSH dominfo "$base" 2>/dev/null | awk -F': *' '/^UUID:/ {print $2}')
-                if [ "$existing" = "$UUID" ]; then
-                    :
-                else
-                    while $VIRSH dominfo "$base-$n" >/dev/null 2>&1; do n=$((n + 1)); done
-                    NAME=$base-$n
-                    note "$fn: name '$base' is used by another uuid; using '$NAME'"
-                fi
+                local base=$NAME n=2
+                while $VIRSH dominfo "$base-$n" >/dev/null 2>&1; do n=$((n + 1)); done
+                NAME=$base-$n
+                note "$fn: name '$base' is used by another uuid; using '$NAME'"
             fi
             save_state "$fn" "$UUID"
             save_state "$fn.name" "$NAME"
@@ -384,14 +378,7 @@ render_one() {
     done
     fi
 
-    local keep_disk=1
-    [ -z "${DISK:-}" ] && keep_disk=0
     while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-            '#DISK_BEGIN') [ "$keep_disk" = 0 ] && skip_disk=1 || skip_disk=0; continue ;;
-            '#DISK_END')   skip_disk=0; continue ;;
-        esac
-        [ "${skip_disk:-0}" = 1 ] && continue
         case "$line" in
             *'@MAC@'*) [ -z "${MAC:-}" ] && continue ;;
         esac
@@ -443,7 +430,7 @@ for fn in "${VMS[@]}"; do
     fi
 
     out="$tmpdir/$(basename "${tmpl%.in}")"
-    render_one "$fn" "$tmpl" "$out" || { rc=1; continue; }
+    render_one "$fn" "$tmpl" "$out"
     note "$fn: rendered ${tmpl%.in}"
 
     if [ -n "$WRITE_DIR" ]; then

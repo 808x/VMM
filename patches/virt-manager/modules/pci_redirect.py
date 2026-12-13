@@ -22,6 +22,7 @@ from virtinst import DeviceHostdev
 from virtinst import Guest
 from virtinst import log
 
+from .menu_error import MenuErrorSink
 
 # Curation is class/prog-if only.  No vendor strings, no addresses.
 PCI_REDIRECT_BASE_CLASSES = (0x02, 0x03, 0xff)
@@ -44,7 +45,6 @@ _PCI_COMPONENT_RE = re.compile(
 VMM_VFIO_CTL = "/usr/local/sbin/vmm-vfio-ctl"
 _session_bound = set()
 
-
 def _as_int(val):
     if val is None:
         return None
@@ -53,15 +53,12 @@ def _as_int(val):
     except ValueError:
         return val
 
-
 def hostdev_pci_addr(hostdev):
     return (_as_int(hostdev.domain), _as_int(hostdev.bus),
             _as_int(hostdev.slot), _as_int(hostdev.function))
 
-
 def nodedev_pci_addr(nodedev):
     return hostdev_pci_addr(nodedev)
-
 
 def nodedev_iommu_group(nodedev):
     """Number from <capability><iommuGroup>, if any.
@@ -79,14 +76,11 @@ def nodedev_iommu_group(nodedev):
     except Exception:  # pragma: no cover
         return None
 
-
 def pci_addr_str(addr):
     return "%04X:%02X:%02X.%X" % addr
 
-
 def pci_addr_label(addr):
     return _("PCI %s") % pci_addr_str(addr)
-
 
 def device_label(xmlobj, detailed=False):
     """Description-only for menus; detailed adds IDs and address."""
@@ -106,7 +100,6 @@ def device_label(xmlobj, detailed=False):
         desc += " " + _("at %s") % pci_addr_str(addr)
     return desc
 
-
 def nodedev_from_addr(conn, addr):
 
     try:
@@ -117,13 +110,11 @@ def nodedev_from_addr(conn, addr):
         log.debug("Error looking up PCI nodedev %s", addr, exc_info=True)
     return None
 
-
 def _is_session_vm(vm):
     try:
         return "session" in (vm.conn.get_uri() or "")
     except Exception:  # pragma: no cover
         return False
-
 
 def _host_driver_name(addr):
     path = os.path.join(SYSFS_ROOT, "bus", "pci", "devices",
@@ -132,7 +123,6 @@ def _host_driver_name(addr):
         return os.path.basename(os.readlink(path))
     except OSError:
         return ""
-
 
 def _run_vfio_helper(action, addr):
     """Run the root helper; False when it is not installed."""
@@ -147,7 +137,6 @@ def _run_vfio_helper(action, addr):
         raise RuntimeError(msg or _("The vfio helper failed."))
     return True
 
-
 def _release_session_vfio(addr):
     try:
         _run_vfio_helper("unbind", addr)
@@ -156,7 +145,6 @@ def _release_session_vfio(addr):
                     pci_addr_str(addr), exc_info=True)
     finally:
         _session_bound.discard(addr)
-
 
 def hostdev_from_addr(conn, addr, iommu_off=False):
     domain, bus, slot, function = addr
@@ -174,14 +162,12 @@ def hostdev_from_addr(conn, addr, iommu_off=False):
         "</hostdev>\n" % (driver, domain, bus, slot, function))
     return DeviceHostdev(conn, parsexml=xml)
 
-
 def vm_has_reims(vm):
     try:
         args = [a.value for a in vm.get_xmlobj().xmlns_qemu.args]
     except Exception:
         return False
     return any("reims-graphics-pci" in a for a in args)
-
 
 def _xml_pci_addrs(vm, flags):
     try:
@@ -194,23 +180,19 @@ def _xml_pci_addrs(vm, flags):
                   exc_info=True)
         return []
 
-
 def live_pci_addrs(vm):
 
     return _xml_pci_addrs(vm, 0)
 
-
 def config_pci_addrs(vm):
 
     return _xml_pci_addrs(vm, libvirt.VIR_DOMAIN_XML_INACTIVE)
-
 
 def state_pci_addrs(vm):
 
     if vm.is_active():
         return live_pci_addrs(vm)
     return config_pci_addrs(vm)
-
 
 def _config_hostdev(vm, addr):
     try:
@@ -225,7 +207,6 @@ def _config_hostdev(vm, addr):
                   exc_info=True)
     return None
 
-
 def pci_class_code(nodedev):
     val = getattr(nodedev, "pci_class", None)
     if not val:
@@ -235,13 +216,11 @@ def pci_class_code(nodedev):
     except ValueError:  # pragma: no cover
         return None
 
-
 def pci_class_base(nodedev):
     code = pci_class_code(nodedev)
     if code is None:
         return None
     return (code >> 16) & 0xFF
-
 
 def pci_class_subclass(nodedev):
     code = pci_class_code(nodedev)
@@ -249,19 +228,18 @@ def pci_class_subclass(nodedev):
         return None
     return (code >> 8) & 0xFF
 
-
 def is_boot_vga(nodedev):
     """Host boot display; sysfs property, never a vendor/model name."""
     addr = nodedev_pci_addr(nodedev)
     if any(val is None for val in addr):
         return False
-    path = "/sys/bus/pci/devices/%s/boot_vga" % pci_addr_str(addr)
+    path = os.path.join(SYSFS_ROOT, "bus/pci/devices/%s/boot_vga" %
+                        pci_addr_str(addr))
     try:
         with open(path, "r", encoding="utf-8") as f:
             return f.read().strip() == "1"
     except OSError:
         return False
-
 
 def pci_class_progif(nodedev):
     code = pci_class_code(nodedev)
@@ -269,18 +247,15 @@ def pci_class_progif(nodedev):
         return None
     return code & 0xFF
 
-
 def is_usb_host(nodedev):
     return (pci_class_base(nodedev) == 0x0c and
             pci_class_subclass(nodedev) == PCI_REDIRECT_USB_SUBCLASS and
             pci_class_progif(nodedev) in PCI_USB_HOST_PROGIFS)
 
-
 def is_useful_class(nodedev):
     if pci_class_base(nodedev) == 0x0c:
         return is_usb_host(nodedev)
     return pci_class_base(nodedev) in PCI_USEFUL_BASE_CLASSES
-
 
 def is_redirectable_class(nodedev):
     base = pci_class_base(nodedev)
@@ -291,14 +266,12 @@ def is_redirectable_class(nodedev):
         return False
     return not is_boot_vga(nodedev)
 
-
 def _read_text(path):
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             return f.read()
     except OSError:
         return ""
-
 
 def _pci_addr_from_sysfs_path(path):
     """Return the last PCI address component of a sysfs path, or None."""
@@ -312,18 +285,15 @@ def _pci_addr_from_sysfs_path(path):
             return tuple(int(val, 16) for val in match.groups())
     return None
 
-
 def _sysfs_block_path(majmin):
     path = os.path.join(SYSFS_ROOT, "dev", "block", majmin)
     return path if os.path.exists(path) else None
-
 
 def _unescape_mountpoint(path):
     for escaped, char in (("\\040", " "), ("\\011", "\t"),
                           ("\\012", "\n"), ("\\134", "\\")):
         path = path.replace(escaped, char)
     return path
-
 
 def _mountinfo():
     """(major:minor, mountpoint) for mounts backed by a block device."""
@@ -338,7 +308,6 @@ def _mountinfo():
             continue
         ret.append((majmin, _unescape_mountpoint(fields[4])))
     return ret
-
 
 def _swap_majmin(path, mounts):
     try:
@@ -359,7 +328,6 @@ def _swap_majmin(path, mounts):
             if best is None or len(prefix) > len(best[1]):
                 best = (majmin, prefix)
     return best[0] if best else None
-
 
 def host_critical_mounts():
 
@@ -384,11 +352,9 @@ def host_critical_mounts():
             ret.setdefault(addr, set()).add(label)
     return ret
 
-
 def host_critical_pci_addrs():
     """Controllers behind any mounted filesystem or active swap."""
     return set(host_critical_mounts())
-
 
 def _critical_iommu_groups(devs, critical):
 
@@ -404,23 +370,15 @@ def _critical_iommu_groups(devs, critical):
             log.debug("Error inspecting PCI nodedev %s", dev, exc_info=True)
     return groups
 
-
-def _list_pci_devices(vm, predicate):
+def _filter_pci_devices(devs):
     ret = []
-    try:
-        devs = vm.conn.filter_nodedevs("pci")
-    except Exception:  # pragma: no cover
-        log.debug("Error listing PCI nodedevs", exc_info=True)
-        return ret
-
     for dev in devs:
         try:
             if dev.xmlobj.is_pci_bridge():
                 continue
             if pci_class_base(dev.xmlobj) == 0x06:
                 continue
-            if predicate(dev.xmlobj):
-                ret.append(dev)
+            ret.append(dev)
         except Exception:  # pragma: no cover
             log.debug("Error inspecting PCI nodedev %s", dev, exc_info=True)
 
@@ -433,12 +391,10 @@ def _list_pci_devices(vm, predicate):
     ret.sort(key=_addr_key, reverse=True)
     return ret
 
-
 def list_redirectable_pci_devices(vm):
 
     visible = _classify_pci_devices(vm)[0]
     return [dev for dev in visible if is_redirectable_class(dev.xmlobj)]
-
 
 def _classify_pci_devices(vm, attached=None):
     """Split into (visible, hidden); attached critical devices stay visible."""
@@ -455,7 +411,7 @@ def _classify_pci_devices(vm, attached=None):
 
     visible = []
     hidden = []
-    for dev in _list_pci_devices(vm, lambda _xmlobj: True):
+    for dev in _filter_pci_devices(devs):
         xmlobj = dev.xmlobj
         addr = nodedev_pci_addr(xmlobj)
         group = nodedev_iommu_group(xmlobj)
@@ -473,7 +429,6 @@ def _classify_pci_devices(vm, attached=None):
                                   for dev in hidden)))
     return visible, hidden
 
-
 def _wait_pci_gone(vm, addr, timeout=1.5):
     deadline = time.monotonic() + timeout
     while True:
@@ -482,7 +437,6 @@ def _wait_pci_gone(vm, addr, timeout=1.5):
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.1)
-
 
 def _apply_toggle(vm, addr, want):
     """Attach/detach and return whether the requested state is real."""
@@ -549,7 +503,6 @@ def _apply_toggle(vm, addr, want):
         vm.remove_device(dev)
     return (addr in config_pci_addrs(vm)) == want
 
-
 def toggle_device(chk, vm, err, addr):
     """Apply, verify, then move the checkbox; returns True on success."""
     if getattr(chk, "_vmm_busy", False):
@@ -597,7 +550,6 @@ def toggle_device(chk, vm, err, addr):
 
     return ok
 
-
 def device_tooltip(xmlobj, vm):
     bits = []
     if xmlobj is not None and xmlobj.driver_name:
@@ -625,7 +577,6 @@ def device_tooltip(xmlobj, vm):
                       "configuration."))
     return "\n".join(bits)
 
-
 class _InlineErr:
     """Inline error sink; a modal would stack over the dialog."""
 
@@ -639,7 +590,6 @@ class _InlineErr:
 
     def clear(self):
         self._infobar.set_revealed(False)
-
 
 def _build_inline_err():
     """Bounded inline error bar: never widens the dialog."""
@@ -670,15 +620,13 @@ def _build_inline_err():
     infobar.connect("response", lambda bar, _resp: bar.set_revealed(False))
     return infobar, _InlineErr(infobar, label)
 
-
 def _dialog_toggled(chk, vm, inerr, addr):
     # set_active() during a revert emits "toggled"; keep the bar.
     if not getattr(chk, "_vmm_busy", False):
         inerr.clear()
     toggle_device(chk, vm, inerr, addr)
 
-
-def show_pci_redirect_dialog(vm, parent, err):
+def show_pci_redirect_dialog(vm, parent):
 
     dialog = Gtk.Dialog(title="", parent=parent)
     dialog.set_modal(True)
@@ -772,34 +720,3 @@ def show_pci_redirect_dialog(vm, parent, err):
 
     dialog.run()
     dialog.destroy()
-
-
-class MenuErrorSink:
-    """Queue errors until the popup closes; a modal would stack over it."""
-
-    def __init__(self, menu):
-        self._menu = menu
-        self._messages = []
-
-    def show_err(self, msg):
-        self._messages.append(msg)
-        GLib.idle_add(self._flush_idle)
-
-    def flush(self):
-        if self._messages:
-            GLib.idle_add(self._flush_idle)
-
-    def _flush_idle(self):
-        while self._messages:
-            if self._menu.get_mapped():
-                return False
-            msg = self._messages.pop(0)
-            err = getattr(self._menu._parent, "err", None)
-            if err is None:
-                log.error("%s", msg)
-            else:
-                err.show_err(msg)
-            if self._messages:
-                GLib.idle_add(self._flush_idle)
-            return False
-        return False

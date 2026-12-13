@@ -4,12 +4,19 @@
 # No source tree needed; the helper is read from <prefix>/libexec.
 set -eu
 
+vfio_only=0
+libvirt_only=0
+case "${1:-}" in
+    --vfio-only) vfio_only=1 ;;
+    --libvirt-only) libvirt_only=1 ;;
+esac
+
 if [ "$(id -u)" != 0 ]; then
     echo "vmm-host-tools: run as root (sudo $0)" >&2
     exit 1
 fi
 
-PREFIX="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PREFIX="${VMM_PREFIX:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 USER_NAME="${SUDO_USER:-${VMM_USER:-}}"
 [ -n "$USER_NAME" ] || USER_NAME="$(stat -c %U "$PREFIX" 2>/dev/null || echo root)"
 
@@ -18,23 +25,28 @@ note() { printf -- '-- %s\n' "$*"; }
 note "configuring host for $PREFIX (owner $USER_NAME)"
 
 # 1. VFIO helper, sudoers rule and udev mode.
-helper="$PREFIX/libexec/vmm-vfio-ctl"
-if [ -f "$helper" ]; then
-    install -d /usr/local/sbin
-    install -m 0755 "$helper" /usr/local/sbin/vmm-vfio-ctl
-    cat > /etc/sudoers.d/vmm-vfio <<'EOF'
+install_vfio() {
+    local helper="${VMM_VFIO_HELPER:-$PREFIX/libexec/vmm-vfio-ctl}"
+
+    if [ -f "$helper" ]; then
+        install -d /usr/local/sbin
+        install -m 0755 "$helper" /usr/local/sbin/vmm-vfio-ctl
+        cat > /etc/sudoers.d/vmm-vfio <<'EOF'
 # Installed by VMM host-tools. Grants device bind/unbind only.
 %libvirt ALL=(root) NOPASSWD: /usr/local/sbin/vmm-vfio-ctl
 EOF
-    chmod 0440 /etc/sudoers.d/vmm-vfio
-    cat > /etc/udev/rules.d/60-vmm-vfio.rules <<'EOF'
+        chmod 0440 /etc/sudoers.d/vmm-vfio
+        cat > /etc/udev/rules.d/60-vmm-vfio.rules <<'EOF'
 SUBSYSTEM=="vfio", MODE="0666"
 EOF
-    udevadm control --reload-rules 2>/dev/null || true
-    note "vfio helper installed"
-else
-    note "no vfio helper in $PREFIX/libexec; skipped VFIO setup"
-fi
+        udevadm control --reload-rules 2>/dev/null || true
+        note "vfio helper installed"
+    else
+        note "no vfio helper at $helper; skipped VFIO setup"
+    fi
+}
+[ "$libvirt_only" = 0 ] && install_vfio
+[ "$vfio_only" = 1 ] && exit 0
 
 # 2. Parent traversal and ownership.
 d="$PREFIX"
@@ -49,7 +61,9 @@ if [ -n "$USER_NAME" ] && [ "$USER_NAME" != root ] && id -u "$USER_NAME" >/dev/n
 fi
 
 # 3. Session libvirtd cannot raise RLIMIT_CORE from an unprivileged user.
-uc="/home/$USER_NAME/.config/libvirt/qemu.conf"
+home=$(getent passwd "$USER_NAME" 2>/dev/null | cut -d: -f6)
+[ -n "$home" ] || home="/home/$USER_NAME"
+uc="$home/.config/libvirt/qemu.conf"
 if [ -f "$uc" ] && ! grep -qE '^[[:space:]]*max_core[[:space:]]*=' "$uc"; then
     printf '\n# VMM: avoid setrlimit(RLIM_INFINITY) under a user session.\nmax_core = 0\n' >> "$uc"
     note "set max_core = 0 in $uc"

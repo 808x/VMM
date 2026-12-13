@@ -4,6 +4,7 @@
 # VMM_DESC: Work around a spice-gtk bindings ownership bug
 # VMM_TICK: yes
 # VMM_INSTALL: modules/usb_redirect.py:virtManager
+# VMM_INSTALL: modules/menu_error.py:virtManager
 --- a/virtManager/details/viewers.py
 +++ b/virtManager/details/viewers.py
 @@ -552,6 +552,10 @@

@@ -142,7 +142,6 @@
     </controller>
     <interface type='user'>
       <mac address='@MAC@'/>
-      <target dev='tap-windows'/>
       <model type='virtio'/>
       <backend type='passt'/>
     </interface>

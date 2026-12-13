@@ -11,20 +11,14 @@ import libvirt
 
 from virtinst import log
 
-
 LINUX_KEYCODES = {
     "Control_L": 29,
-    "Control_R": 97,
     "Shift_L": 42,
-    "Shift_R": 54,
     "Alt_L": 56,
-    "Alt_R": 100,
     "Meta_L": 125,
-    "Meta_R": 126,
     "BackSpace": 14,
     "Delete": 111,
     "Escape": 1,
-    "Print": 99,
     "Power": 116,
     "Q": 16,
     "3": 4,
@@ -37,9 +31,7 @@ LINUX_KEYCODES["F12"] = 88
 # Logical macOS modifier -> physical key QEMU's macos profile maps from.
 LOGICAL_TO_PHYSICAL = {
     "Meta_L": "Control_L",
-    "Meta_R": "Control_R",
     "Control_L": "Meta_L",
-    "Control_R": "Meta_R",
 }
 
 MENU_ITEMS = [
@@ -56,7 +48,6 @@ MENU_ITEMS += [
     ("Print", ["Meta_L", "Shift_L", "3"]),
 ]
 
-
 def _has_profile(xml, profile):
     try:
         root = ET.fromstring(xml)
@@ -72,7 +63,6 @@ def _has_profile(xml, profile):
             return True
     return False
 
-
 def is_macos(vm):
     if vm is None:
         return False
@@ -82,10 +72,8 @@ def is_macos(vm):
         return False
     return _has_profile(xml, "macos")
 
-
 def translate(keys):
     return [LOGICAL_TO_PHYSICAL.get(key, key) for key in keys]
-
 
 def send(vm, keys):
     """Send a logical macOS combo through libvirt's Linux keycode interface."""
