@@ -1,6 +1,1 @@
-# VMM_PAGE: vendor
-# VMM_FLAG: reims-stage
-# VMM_NAME: reims vendor staging
-# VMM_DESC: Extract the vendored reims library and export its build flags.
-# VMM_SOURCE: reims
 # VMM_RUN: stage_reims

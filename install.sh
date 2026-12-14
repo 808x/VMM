@@ -49,7 +49,7 @@ list=0
 clean_sources=0
 clean_deps=0
 prefix="$ROOT/prefix"
-# tree was copied (no symlinks) the prefix may instead be under src/.  All path
+# A copied tree may keep the prefix under src/.
 if [ -d "$SELF_DIR/prefix" ]; then
     cd "$SELF_DIR/prefix"
 elif [ -d "$SELF_DIR/src/prefix" ]; then
@@ -340,10 +340,11 @@ menu_page_info() {
 }
 
 menu_units() {
-    local op="$1" page="$2" kind="$3" arg="${4:-}" f out="" n=0
+    local op="$1" page="$2" kind="$3" arg="${4:-}" f out="" n=0 on=0
     for f in ${PAGE_UNITS[$page]:-}; do
         [ "$(u_kind "$page" "$f")" = "$kind" ] || continue
         n=$((n + 1))
+        [ "$(u_on "$page" "$f")" = 1 ] && on=$((on + 1))
         case "$op" in
             get)  [ "$(u_on "$page" "$f")" = 1 ] &&
                       { out="${out:+$out,}$f"; [ "$kind" = bin ] && break; } ;;
@@ -359,6 +360,7 @@ menu_units() {
     case "$op" in
         get)  printf '%s' "$out" ;;
         count) printf '%s' "$n" ;;
+        count_on) printf '%s' "$on" ;;
     esac
 }
 
@@ -666,7 +668,7 @@ menu_list_has() {
     return 1
 }
 
-# occurrence.  Order is otherwise irrelevant; nothing hardcodes it.
+# Dedupe a comma list, keeping the first occurrence.
 menu_dedupe() {
     local list="$1" out="" g
     for g in $(printf '%s' "$list" | tr ',' ' '); do
@@ -852,7 +854,7 @@ deps_scan() {
     DEPS_SCANNED=1
 }
 
-# not installed and the user has not chosen to install them.  menu_deps_missing
+# True when build deps are missing and the deps tool is not selected.
 menu_build_blocked() {
     [ "$(u_on host deps)" = 1 ] && return 1
     [ "$(menu_deps_missing)" -gt 0 ]
@@ -882,8 +884,8 @@ menu_status() {
     for eng in "${ENGINES[@]}"; do
         val=$(menu_units get "$eng" bin)
         if [ "$val" = compile ]; then
-            val="compile ($(menu_units count "$eng" patch)/$(menu_units count "$eng" patch))"
-            short="c$(menu_units count "$eng" patch)/$(menu_units count "$eng" patch)"
+            val="compile ($(menu_units count_on "$eng" patch)/$(menu_units count "$eng" patch))"
+            short="c$(menu_units count_on "$eng" patch)/$(menu_units count "$eng" patch)"
         elif [ "$val" = pull ]; then
             val=bundled; short=bundled
         else
@@ -924,7 +926,7 @@ menu_keys() {
     fi
     if menu_build_blocked; then last=4; else last=${#PAGES[@]}; fi
     [ "$n" -lt 1 ] && n=1
-    range=${letters:$((n - 1)):1}
+    range=${MENU_LETTERS:$((n - 1)):1}
     [ "$n" -gt 1 ] && range="A-$range"
     printf ' '
     if [ "$key" != review ]; then
@@ -985,7 +987,7 @@ menu_render_page() {
                 [ -n "$eng" ] && [ "$bin" = compile ] || continue
                 if [ "$last" != patch ]; then
                     menu_subsection \
-                        "Patches ($(menu_units count "$eng" patch)/$(menu_units count "$eng" patch))" \
+                        "Patches ($(menu_units count_on "$eng" patch)/$(menu_units count "$eng" patch))" \
                         "--$cli:patch"
                     last=patch
                 fi
@@ -1011,17 +1013,16 @@ menu_render_page() {
 }
 
 menu_render_paths() {
-    local eng="$1" flag="$2" tags tag val count
+    local eng="$1" flag="$2" tags tag val count colour
     tags=$(u_path_tags "$eng" "$flag")
     count=$(printf '%s\n' "$tags" | grep -c .)
     for tag in $tags; do
         val=$(u_path_get "$eng" "$flag" "$tag")
+        colour=$([ "$menu_revert_label" = "$tag" ] && \
+            printf '%s' "$c_warning" || printf '%s' "$c_success")
         if menu_path_ok "$val"; then
-            if [ "$count" -gt 1 ]; then
-                menu_path_line "Found: $tag: $val" "$([ "$menu_revert_label" = "$tag" ] && printf '%s' "$c_warning" || printf '%s' "$c_success")"
-            else
-                menu_path_line "Found: $val" "$([ "$menu_revert_label" = "$tag" ] && printf '%s' "$c_warning" || printf '%s' "$c_success")"
-            fi
+            [ "$count" -gt 1 ] && val="$tag: $val"
+            menu_path_line "Found: $val" "$colour"
         elif [ "$count" -gt 1 ]; then
             menu_path_line "Not found: $tag" "$c_error"
         else
@@ -1177,7 +1178,7 @@ menu_term() {
     esac
 }
 
-# A plain key read must not exit inside the trap: bash's read reasserts the
+# SIGINT: exit cleanly after restoring the terminal.
 menu_on_int() {
     if [ "$menu_text_active" = 1 ]; then
         menu_term done
@@ -1206,7 +1207,7 @@ menu_link_state() {
     return 0
 }
 
-# a blocking path error cannot be lost by navigating away and back.
+# Reset page-local error state.
 menu_page_mode() {
     local eng
     menu_revert_label=""
@@ -1404,22 +1405,12 @@ menu_sync() {
             fi
         fi
     done
-    if [ "$dir" = import ]; then
-        # VMM_TICK is the only default-on mechanism, for patches and tools.
-        for page in "${TOOL_PAGES[@]}"; do
-            for f in ${PAGE_UNITS[$page]:-}; do
-                [ "$(u_kind "$page" "$f")" = tool ] || continue
-                [ "${U_TICK[$page|$f]:-no}" = yes ] || continue
-                v=$(tool_var "$f"); [ -n "$v" ] || continue
-                printf -v "$v" '%s' 1
-            done
-        done
-    fi
     for page in "${TOOL_PAGES[@]}"; do
         for f in ${PAGE_UNITS[$page]:-}; do
             [ "$(u_kind "$page" "$f")" = tool ] || continue
             v=$(tool_var "$f"); [ -n "$v" ] || continue
             if [ "$dir" = import ]; then
+                [ "${U_TICK[$page|$f]:-no}" = yes ] && printf -v "$v" '%s' 1
                 [ "${!v:-0}" = 1 ] && u_set "$page" "$f" 1
             else
                 printf -v "$v" '%s' "$(u_on "$page" "$f")"
@@ -1560,7 +1551,7 @@ fetch_source() {
 
 fetch_vm() {
     fetch_source virt-manager "$SRC/virt-manager-$vm_lock" \
-        "$vm_lock+$enable_vm" "$DL/virt-manager-$vm_lock.tar.gz" \
+        "$vm_lock+$enable_vm" "$DL/$(basename "$(conf_get virt-manager file)")" \
         "$(conf_get virt-manager file)" vm-build
 }
 
@@ -1619,6 +1610,7 @@ build_component() {
             VMM_ROOT="$DIR" VMM_SRC="$SRC" VMM_BUILD="$BUILD" \
             VMM_PREFIX="$prefix" VMM_JOBS="$jobs" \
             VMM_DXVK_TARBALL="${VMM_DXVK_TARBALL:-}" \
+            VMM_REIMS_TARBALL="${VMM_REIMS_TARBALL:-}" \
             "$DIR/tools/build.sh" build "$eng" --patch="$groups" >"$log" 2>&1
         rc=$?
         printf '%s\n' "$rc" > "$status"

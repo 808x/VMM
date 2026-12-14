@@ -47,7 +47,7 @@ vm_macos() {
     BOOT_DISK="/var/lib/libvirt/images/macOS/OpenCore.qcow2"
     INSTALLER="/var/lib/libvirt/images/macOS/Recovery.img"
     REIMS_ROM="$PREFIX/share/firmware/ReimsGraphics.rom"
-    RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(stat -c %u "$PREFIX" 2>/dev/null || id -u)}"
     MAC="52:54:00:00:00:02"
 }
 
@@ -116,12 +116,10 @@ CURRENTMEM_VM2=$(( MAXIMUM_MEM * CURRENT_RATIO / 100 ))
 # Mirror the host's CPU layout: all logical CPUs, one socket, host
 # cores/threads, so guest scheduling matches native as closely as possible.
 # Venus hostmem follows host RAM: 1/16 of it, 512 MiB floor, 2 GiB ceiling.
-VCPUS_SHARED=$(nproc 2>/dev/null || echo 2)
-VMM_THREADS=$(lscpu 2>/dev/null | awk -F: '/^Thread\(s\) per core:/ {gsub(/ /, "", $2); print $2; exit}')
-[ -n "$VMM_THREADS" ] || VMM_THREADS=1
-[ "$VMM_THREADS" -gt "$VCPUS_SHARED" ] && VMM_THREADS=1
-VMM_CORES=$(( VCPUS_SHARED / VMM_THREADS ))
-[ "$VMM_CORES" -lt 1 ] && VMM_CORES=1
+# Fixed guest topology: 1 socket, 8 cores, 1 thread (8 vCPU).
+VCPUS_SHARED=8
+VMM_THREADS=1
+VMM_CORES=8
 VENUS_MEM=$(( TOTAL_MEM / 16 ))
 [ "$VENUS_MEM" -lt $(( 512 * 1024 )) ] && VENUS_MEM=$(( 512 * 1024 ))
 [ "$VENUS_MEM" -gt $(( 2 * GIB )) ] && VENUS_MEM=$(( 2 * GIB ))

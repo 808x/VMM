@@ -1,6 +1,0 @@
-# VMM_PAGE: source
-# VMM_FLAG: dxvk-native
-# VMM_NAME: dxvk-native source
-# VMM_DESC: Upstream dxvk checkout used by the vendor dxvk artifact.
-# VMM_SOURCE: dxvk-native
-# VMM_MODE: artifact

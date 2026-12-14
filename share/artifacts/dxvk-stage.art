@@ -1,6 +1,1 @@
-# VMM_PAGE: vendor
-# VMM_FLAG: dxvk-stage
-# VMM_NAME: dxvk-native staging
-# VMM_DESC: Extract the vendored dxvk-native libraries.
-# VMM_SOURCE: dxvk-native
 # VMM_RUN: stage_dxvk

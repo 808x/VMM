@@ -1,14 +1,8 @@
 #!/bin/bash
 # Render domain XML from profile.conf and share/examples/*.xml.in.
 #
-# The profile is plain bash: VMS=(fn ...), one function per VM setting
-# NAME/UUID/TEMPLATE/... globals.  Rules:
-#   1. a key the function does not set leaves its @KEY@ token untouched;
-#   2. a key set to an empty value is filled in here (UUID is generated and
-#      remembered in $PREFIX/state/domains).
-#
-# Relative DISK values are resolved against the prefix on every run, so a
-# moved tree keeps working.
+# The profile is plain bash: one function per VM sets NAME/UUID/TEMPLATE and
+# other globals. Unset keys leave @KEY@ untouched; empty keys are filled here.
 #
 # Usage:
 #   vmm-define --profile FILE --prefix DIR [--write DIR] [--define] [--list]
@@ -81,10 +75,7 @@ save_state() {
 tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/vmm-define.XXXXXX") || die "mktemp failed"
 trap 'rm -rf "$tmpdir"' EXIT
 
-# Per-field state in profile.conf, so sync can honour the three-way rule:
-#   active + value   -> write to the domain
-#   active + empty   -> read from the domain, write back to profile.conf
-#   commented/absent -> do nothing
+# Field state in profile.conf: active+value writes, active+empty reads back.
 declare -A PSTATE=()
 python3 - "$PROFILE" > "$tmpdir/profile.states" <<'PY' || die "cannot parse $PROFILE"
 import re, sys
@@ -112,9 +103,7 @@ while IFS=$'\t' read -r f k s; do
     [ -n "$f" ] && PSTATE[$f.$k]=$s
 done < "$tmpdir/profile.states"
 
-# Rewrite one field inside one VM function of profile.conf.  Commented fields
-# are never touched by callers, but changing a previously blank field makes it
-# active for subsequent launches.
+# Rewrite one field in profile.conf; commented fields are left alone.
 profile_write() {
     local fn=$1 key=$2 val=$3
     python3 - "$PROFILE" "$fn" "$key" "$val" <<'PY' || warn "cannot update $PROFILE"
@@ -191,9 +180,7 @@ xml_get() {
     esac
 }
 
-# Two-way sync: filled profile fields are written to the domain; blank active
-# fields are filled from the domain; commented fields are left alone.  Only
-# value nodes are rewritten, so devices and qemu:arg lines are preserved.
+# Write filled fields, read blank active fields, leave comments alone.
 sync_one() {
     local fn="$1" name uuid xml tmp live_uuid key cur saved
     unset TEMPLATE NAME UUID DISK
@@ -294,8 +281,7 @@ render_one() {
     local line tok val name
     local -a tokens=()
 
-    # Rule 1 needs a clean slate: a stale global from the previous VM would
-    # otherwise look like "set" and leak into this domain.
+    # Rule 1 needs a clean slate so stale globals do not leak.
     mapfile -t tokens < <(template_tokens "$tmpl")
     if [ "${#tokens[@]}" -gt 0 ]; then
         for tok in "${tokens[@]}"; do
@@ -448,8 +434,7 @@ for fn in "${VMS[@]}"; do
         fi
         [ -n "$existing_uuid" ] || existing_uuid=$($VIRSH domuuid "$NAME" 2>/dev/null || true)
         if [ -n "$existing_uuid" ]; then
-            # Never redefine a domain that is already present: its live
-            # devices (notably the disk) are authoritative.
+            # Never redefine an existing domain; its live devices win.
             note "$fn: ${NAME:-domain} already defined; keeping it"
             UUID=$existing_uuid
         elif $VIRSH define "$out" >/dev/null 2>&1; then
@@ -457,8 +442,7 @@ for fn in "${VMS[@]}"; do
         else
             warn "$fn: virsh define failed"; rc=1
         fi
-        # Record the real identity in the profile; the next launch syncs
-        # against this UUID instead of regenerating one.
+        # Record the real UUID so the next launch syncs instead of regenerating.
         if [ -n "${UUID:-}" ] && [ "${PSTATE[$fn.UUID]:-}" = active ]; then
             profile_write "$fn" UUID "$UUID"
         fi

@@ -74,7 +74,9 @@
       <audio id="1"/>
       <address type="pci" domain="0x0000" bus="0x00" slot="0x07" function="0x0"/>
     </sound>
-    <audio id="1" type="pipewire" runtimeDir="@RUNTIME_DIR@"/>
+    <audio id="1" type="pipewire" runtimeDir="@RUNTIME_DIR@">
+      <input/>
+    </audio>
     <video>
       <model type="none"/>
     </video>

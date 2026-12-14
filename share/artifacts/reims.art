@@ -1,11 +1,5 @@
-# VMM_PAGE: vendor
-# VMM_FLAG: reims
-# VMM_NAME: reims-vgpu vendor tarball
-# VMM_DESC: Vendored reims-vgpu library built from the patched reims source.
 # VMM_OUT: share/vendor/libreims-vgpu.tar.gz
 # VMM_CACHE: hash
-# VMM_KEY: patchset:reims:fifo-virtio
-# VMM_SOURCE: reims
 # VMM_CMD: artifact_build_reims
 # VMM_RUN: do_reims_vendored
 # VMM_ROM: share/firmware/ReimsGraphics.rom

@@ -1,8 +1,5 @@
 #!/bin/bash
-# Shared tool helpers.  Callers export VMM_ROOT/PREFIX/SRC/BUILD/STATE.
-# Logging is shared but not rigid: install.sh sets the c_* colours before it
-# renders the TUI, while tool scripts and build.sh leave them unset and get
-# plain output.  One implementation, two presentations.
+# Shared helpers. Callers export VMM_ROOT/PREFIX/SRC/BUILD/STATE.
 note() { printf '%s--%s %s\n' "${c_bold:-}${c_cyan:-}" "${c_reset:-}" "$*"; }
 warn() { printf '%sWARNING:%s %s\n' "${c_yellow:-}" "${c_reset:-}" "$*" >&2; }
 die() { printf '%sERROR:%s %s\n' "${c_red:-}" "${c_reset:-}" "$*" >&2; exit 1; }
@@ -47,8 +44,7 @@ header_field_all() {
     return 0
 }
 
-# Read a key from a section of tools/upstreams.conf.  Both the installer and
-# tools/build.sh use this, so the parser lives here instead of twice.
+# Read a key from a section of tools/upstreams.conf.
 conf_get() {
     awk -v s="[$1]" -v k="$2" '
         $0 == s { in_s = 1; next }
@@ -71,8 +67,7 @@ vmm_prefix() {
 # "id like" from os-release; empty when unknown.
 distro_id() { (. /etc/os-release 2>/dev/null; echo "${ID:-} ${ID_LIKE:-}"); }
 
-# Tool scripts are normally already elevated by the installer, but stay
-# usable when run directly.
+# Stay usable when a tool is run directly.
 as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
 
 install_usage() {
@@ -139,10 +134,7 @@ VMM_JOBS, VMM_CFLAGS, VMM_CXXFLAGS) plus the upstreams.conf locks.
 EOF
 }
 
-# Rolling build-log window.  One writer (the renderer) owns the TTY; the
-# build subprocess writes only to its log file.  Non-TTY terminals get plain
-# output, and VMM_LOGWIN=0 forces that fallback explicitly.
-#   vmm_logwin_stream LOG LABEL VALUE PID
+# Live build-log window; VMM_LOGWIN=0 forces plain output.
 VMM_LOGWIN_N=${VMM_LOGWIN_N:-20}
 VMM_LOGWIN_DELAY=${VMM_LOGWIN_DELAY:-1}
 
@@ -250,10 +242,7 @@ vmm_logwin_stream() (
     cleanup
 )
 
-# Extract a tarball, falling back to plain files when the filesystem cannot
-# create symlinks (NTFS/SMB mounts).  The fallback writes symlink targets as
-# text files and preserves regular-file modes.
-#   vmm_extract_tar ARCHIVE DEST [STRIP_COMPONENTS]
+# Extract a tarball; fall back to plain files on symlink-less filesystems.
 vmm_extract_tar() {
     local tb="$1" dest="$2" strip="${3:-0}" err trc
     local probe="$dest/.vmm-symlink-probe.$$" symlinks_ok=1
@@ -333,8 +322,7 @@ PYFALLBACK
     rm -f "$links"
 }
 
-# Create a symlink, or copy the target when the filesystem refuses symlinks
-# (SMB2/NTFS mounts).  Relative targets are resolved against the link's dir.
+# Create a symlink, or copy when the filesystem refuses symlinks.
 vmm_link_or_copy() {
     local target="$1" link="$2" resolved dir
     [ -L "$link" ] && rm -f "$link"

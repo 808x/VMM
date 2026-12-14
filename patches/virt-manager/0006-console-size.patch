@@ -3,9 +3,11 @@
 # VMM_NAME: Console size to video mode
 # VMM_DESC: Match the guest video mode to the virt-manager console size at VM start
 # VMM_TICK: yes
+diff --git a/virtManager/details/console.py b/virtManager/details/console.py
+index b7b9c39..b25a8ec 100644
 --- a/virtManager/details/console.py
 +++ b/virtManager/details/console.py
-@@ -9,6 +9,8 @@
+@@ -9,6 +9,8 @@ from gi.repository import Gtk
  from gi.repository import Gdk
  from gi.repository import GLib
  
@@ -14,7 +16,7 @@
  from virtinst import log
  
  from .serialcon import vmmSerialConsole
-@@ -446,6 +448,29 @@
+@@ -446,6 +448,29 @@ class vmmConsolePages(vmmGObjectUI):
          )
  
          self.widget("console-gfx-pages").connect("switch-page", self._page_changed_cb)
@@ -41,6 +43,6 @@
 +        except Exception:
 +            log.debug("Failed to write console size", exc_info=True)
 +
+ 
      def _cleanup(self):
          self.vm = None
- 

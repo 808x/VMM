@@ -45,8 +45,8 @@ EOF
         note "no vfio helper at $helper; skipped VFIO setup"
     fi
 }
-[ "$libvirt_only" = 0 ] && install_vfio
-[ "$vfio_only" = 1 ] && exit 0
+if [ "$libvirt_only" = 0 ]; then install_vfio; fi
+if [ "$vfio_only" = 1 ]; then exit 0; fi
 
 # 2. Parent traversal and ownership.
 d="$PREFIX"

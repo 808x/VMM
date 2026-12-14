@@ -1,10 +1,23 @@
 # VMM_PAGE: virt-manager
 # VMM_FLAG: usb-menu
 # VMM_NAME: USB hotplug submenu
-# VMM_DESC: USB redirect submenu; pulls in the device cache
-# VMM_DEPS: usb-cache
+# VMM_DESC: USB redirect submenu with a signal-fed device cache
 # VMM_TICK: yes
 # VMM_INSTALL: modules/usb_redirect.py:virtManager
+# VMM_INSTALL: modules/menu_error.py:virtManager
+--- a/virtManager/details/viewers.py
++++ b/virtManager/details/viewers.py
+@@ -552,6 +552,10 @@
+             _SIGS.connect(self._usbdev_manager, "auto-connect-failed", self._usbdev_redirect_error)
+             _SIGS.connect(self._usbdev_manager, "device-error", self._usbdev_redirect_error)
+ 
++            # Install before open_fd() so the first scan is captured.
++            from .. import usb_redirect
++            usb_redirect.ensure_cache(self._usbdev_manager)
++
+             autoredir = self.config.get_auto_usbredir()
+             if autoredir:
+                 gtk_session.set_property("auto-usbredir", True)
 --- a/virtManager/vmmenu.py
 +++ b/virtManager/vmmenu.py
 @@ -10,6 +10,8 @@

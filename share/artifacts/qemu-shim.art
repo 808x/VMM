@@ -1,5 +1,1 @@
-# VMM_PAGE: vendor
-# VMM_FLAG: qemu-shim
-# VMM_NAME: GTK console reparent shim
-# VMM_DESC: Compile qemu-embed-shim.so for reparented GTK consoles.
 # VMM_RUN: artifact_build_embed_shim

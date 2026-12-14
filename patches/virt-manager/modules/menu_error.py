@@ -26,16 +26,14 @@ class MenuErrorSink:
             GLib.idle_add(self._flush_idle)
 
     def _flush_idle(self):
-        while self._messages:
-            if self._menu.get_mapped():
-                return False
-            msg = self._messages.pop(0)
-            err = getattr(self._menu._parent, "err", None)
-            if err is None:
-                log.error("%s", msg)
-            else:
-                err.show_err(msg)
-            if self._messages:
-                GLib.idle_add(self._flush_idle)
+        if not self._messages or self._menu.get_mapped():
             return False
+        msg = self._messages.pop(0)
+        err = getattr(self._menu._parent, "err", None)
+        if err is None:
+            log.error("%s", msg)
+        else:
+            err.show_err(msg)
+        if self._messages:
+            GLib.idle_add(self._flush_idle)
         return False

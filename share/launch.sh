@@ -2,16 +2,14 @@
 # Launch the VMM virt-manager fork from this prefix.
 set -u
 
-# sudo must not own the session: re-exec as the invoking user with their
-# display and runtime dir, before any file or desktop entry is written.
+# Re-exec as the invoking user when started via sudo.
 if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
-    u=$SUDO_USER
-    home=$(getent passwd "$u" | cut -d: -f6)
-    uid=$(id -u "$u")
-    [ -n "$home" ] || home="/home/$u"
+    home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+    uid=$(id -u "$SUDO_USER")
+    [ -n "$home" ] || home="/home/$SUDO_USER"
     export XDG_RUNTIME_DIR="/run/user/$uid"
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-    exec sudo -u "$u" -H env \
+    exec sudo -u "$SUDO_USER" -H env \
         HOME="$home" \
         DISPLAY="${DISPLAY:-:0}" \
         XAUTHORITY="${XAUTHORITY:-$home/.Xauthority}" \
@@ -22,9 +20,7 @@ fi
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="$DIR"
-# When launch.sh is copied to the install root (filesystems without symlink
-# support), the real prefix lives alongside it; cd into it so relative
-# profile/config paths and the desktop Exec= rewrite resolve correctly.
+# A copied launch.sh may sit above a prefix/ directory.
 if [ -d "$DIR/prefix" ]; then
     cd "$DIR/prefix" || exit 1
     PREFIX="$(pwd)"
@@ -34,10 +30,7 @@ fi
 [ -n "${VK_DRIVER_FILES:-}" ] && export VK_DRIVER_FILES
 [ -n "${MESA_VK_DEVICE_SELECT:-}" ] && export MESA_VK_DEVICE_SELECT
 
-# Keep the desktop entry pointing here after the prefix is moved.  The
-# entry lives outside the tree (XDG data dir) and install.sh writes it with
-# an absolute path, so re-point it at this copy on startup.  No-op when the
-# entry is absent (launchitem was not selected) or already correct.
+# Re-point the desktop entry after a prefix move.
 desktop="${XDG_DATA_HOME:-$HOME/.local/share}/applications/vmm.desktop"
 if [ -f "$desktop" ] && ! grep -qxF "Exec=$PREFIX/launch.sh" "$desktop"; then
     tmp="$desktop.vmm.$$"
@@ -58,8 +51,7 @@ if [ ! -x "$PREFIX/bin/virt-manager" ]; then
     exit 1
 fi
 
-# Keep virt-manager's log/cache inside the prefix, owned by the user running
-# this launcher.  Avoids stale root-owned ~/.cache/virt-manager from sudo runs.
+# Keep virt-manager cache inside the prefix.
 export XDG_CACHE_HOME="${VMM_CACHE_DIR:-$PREFIX/cache}"
 mkdir -p "$XDG_CACHE_HOME" 2>/dev/null ||
     echo "launch: cannot create cache dir $XDG_CACHE_HOME" >&2
@@ -108,9 +100,7 @@ if [ ! -x "$PREFIX/bin/qemu-system-x86_64" ] &&
     echo "launch: no QEMU configured; run ./install.sh --qemu:bin=compile" >&2
 fi
 
-# Slot the current profile.conf values into the existing domain definitions.
-# The template is only used at install time for the first define; launch never
-# rebuilds a domain from it.
+# Sync profile values into existing domains; never rebuild from templates.
 if [ -z "${VMM_NO_SYNC:-}" ] && [ -x "$PREFIX/bin/vmm-define" ] &&
    [ -f "$PREFIX/profile.conf" ] && command -v virsh >/dev/null 2>&1; then
     "$PREFIX/bin/vmm-define" --sync ||

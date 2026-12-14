@@ -10,8 +10,6 @@ CONF="$SELF_DIR/upstreams.conf"
 PATCH_ROOT="$ROOT/patches"
 TOOL_ROOT="$ROOT/tools"
 ARTIFACT_ROOT="$ROOT/share/artifacts"
-SOURCE_ROOT="$ROOT/share/sources"
-UNIT_ROOT="$ROOT/share/units"
 [ -f "$SELF_DIR/lib.sh" ] && . "$SELF_DIR/lib.sh"
 
 # Link targets per engine.  Only OVMF has a second (CODE + VARS) pair.
@@ -68,88 +66,6 @@ artifact_rom() {
     rom=$(artifact_field "$1" VMM_ROM)
     [ -n "$rom" ] || die "$1: VMM_ROM is required"
     artifact_path "$rom"
-}
-
-# A key may be a literal, or "patchset:PAGE:FLAGS" for a hash of resolved
-# patches.  Callers with runtime-derived keys (lock overrides, custom patch
-# lists) pass the key explicitly to vendor_artifact instead.
-
-# Artifact units are a separate view: --list feeds the TUI, which must not
-# see vendor artifacts as selectable engine patches; --list-units shows them.
-scan_units() {
-    local root="$1" ext="$2" kind="$3" default_page="$4" require_page="$5"
-    local f flag name desc hpage deps rel
-    [ -d "$root" ] || return 0
-    while IFS= read -r f; do
-        flag=$(header_field "$f" VMM_FLAG)
-        name=$(header_field "$f" VMM_NAME)
-        desc=$(header_field "$f" VMM_DESC)
-        [ -n "$flag" ] && [ -n "$name" ] && [ -n "$desc" ] || continue
-        hpage=$(header_field "$f" VMM_PAGE)
-        if [ -z "$hpage" ] && [ "$require_page" = 1 ]; then
-            die "$f: VMM_PAGE is required"
-        fi
-        hpage="${hpage:-$default_page}"
-        deps=$(header_field "$f" VMM_DEPS)
-        [ "$deps" = "-" ] && deps=""
-        rel="${f#"$ROOT"/}"
-        unit_emit "$kind" "$hpage" "$flag" "$name" "$desc" "$deps" \
-            "$rel" no no no
-    done < <(find "$root" -maxdepth 1 -name "*.$ext" -print | LC_ALL=C sort)
-}
-
-artifact_scan() {
-    scan_units "$ARTIFACT_ROOT" art artifact "" 1
-}
-
-source_field() {
-    root_field "$SOURCE_ROOT" src source "${1:-}" "${2:-}"
-}
-
-source_scan() {
-    scan_units "$SOURCE_ROOT" src source source 0
-}
-
-# VMM_INSTALL header lines become install units.  Their flags are suffixed so
-# an install unit never shadows the patch unit that declares it.
-install_scan() {
-    local f page flag line src dest rel
-    local -A seen=()
-    [ -d "$PATCH_ROOT" ] || return 0
-    while IFS= read -r f; do
-        page="${f#"$PATCH_ROOT"/}"; page="${page%%/*}"
-        flag=$(header_field "$f" VMM_FLAG)
-        [ -n "$flag" ] || continue
-        rel="${f#"$ROOT"/}"
-        while IFS= read -r line; do
-            [ -n "$line" ] || continue
-            src="${line%%:*}"; dest="${line#*:}"
-            [ -n "$dest" ] || continue
-            [ -n "${seen[$page:$flag]:-}" ] && continue
-            seen[$page:$flag]=1
-            # The patch -> install edge lives in share/units/deps.conf; no
-            # reverse edge here, or the resolver would see a cycle.
-            unit_emit install "$page" "$flag-install" "Install $src" \
-                "Extra module $src for $flag" "" \
-                "${rel%/*}/$src" no no no
-        done < <(header_field_all "$f" VMM_INSTALL)
-    done < <(find "$PATCH_ROOT" -mindepth 2 -maxdepth 2 -type f \
-        \( -name '*.patch' -o -name '*.sh' \) -print | LC_ALL=C sort)
-}
-
-# Extra deps live outside patch files so their contents stay byte-for-byte
-# unchanged.  Lines are "page:flag|dep,dep,..."; "#" starts a comment.
-unit_deps_overlay() {
-    local file="$UNIT_ROOT/deps.conf" line key
-    [ -f "$file" ] || return 0
-    while IFS= read -r line; do
-        line="${line%$'\r'}"
-        case "$line" in ''|'#'*) continue ;; esac
-        key="${line%%|*}"
-        [ "$key" = "$1:$2" ] || continue
-        printf '%s\n' "${line#*|}"
-        return 0
-    done < "$file"
 }
 
 # The record shared by patches, tools and build modes:
@@ -217,17 +133,6 @@ unit_scan_page() {
 
 # One scanner per kind; page filtering happens in unit_row.  --list keeps the
 # old patch/tool view because install.sh consumes it as a selectable menu.
-unit_scan_kind() {
-    local kind="$1" page="$2" root="$PATCH_ROOT" out
-    [ "$kind" = tool ] && root="$TOOL_ROOT"
-    case "$kind" in
-        patch|tool) unit_scan_page "$kind" "$page" "$root" ;;
-        artifact)   artifact_scan ;;
-        source)     source_scan ;;
-        install)    install_scan ;;
-        *)          die "unknown unit kind '$kind'" ;;
-    esac
-}
 
 # Link targets are engine data, resolved here so the UI never names a tag.
 ovmf_find_path() {
@@ -297,7 +202,8 @@ unit_row() {
     local kind="$1" page="$2" want="$3" field="$4"
     local out k pg flag name desc deps path tick post sudo
     local oldifs d
-    out=$(unit_scan_kind "$kind" "$page") || exit 1
+    [ "$kind" = patch ] || return 0
+    out=$(unit_scan_page patch "$page" "$PATCH_ROOT") || exit 1
     [ -n "$out" ] || return 0
     while IFS='|' read -r k pg flag name desc deps path tick post sudo; do
         [ "$pg" = "$page" ] && [ "$flag" = "$want" ] || continue
@@ -322,33 +228,8 @@ unit_row() {
     return 0
 }
 
-unit_kind() {
-    local page="$1" flag="$2" k out
-    for k in patch artifact source install tool; do
-        out=$(unit_row "$k" "$page" "$flag" kind) || exit 1
-        [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
-    done
-}
 
-# Full dependency list in page:flag form: header deps plus the overlay in
-# share/units/deps.conf.  Patch files themselves are never rewritten.
-unit_deps() {
-    local page="$1" flag="$2" kind raw extra list d oldifs="$IFS"
-    kind=$(unit_kind "$page" "$flag")
-    [ -n "$kind" ] || return 0
-    raw=$(unit_row "$kind" "$page" "$flag" deps_abs)
-    extra=$(unit_deps_overlay "$page" "$flag")
-    list="${raw//$'\n'/,},${extra}"
-    IFS=','
-    for d in $list; do
-        [ -n "$d" ] || continue
-        case "$d" in
-            *:*) printf '%s\n' "$d" ;;
-            *)   printf '%s:%s\n' "$page" "$d" ;;
-        esac
-    done
-    IFS="$oldifs"
-}
+# Full dependency list in page:flag form from the patch header.
 
 patch_rel()  { unit_row patch "${1:-}" "${2:-}" path; }
 
@@ -365,80 +246,39 @@ patch_modules_dir() {
     printf '%s/modules/%s\n' "$(dirname "$rel")" "$stem"
 }
 
-# The full graph: one unit per line, page:flag, dependencies first.  Cross-page
-# patch units appear here (e.g. reims:gtk-reims under vendor:reims) but the
-# executor never applies them to the tree of the page that pulled them in.
-unit_resolve() {
-    local ctx="${1:-}"; shift || true
-    local -A queued=() emitted=()
-    local -a queue=() out=()
-    local id page flag kind dep deppage depflag depkind oldifs x i=0 steps=0
-    for x in "$@"; do
-        oldifs="$IFS"; IFS=','
-        for id in $x; do
-            [ -n "$id" ] || continue
-            case "$id" in *:*) ;; *) id="$ctx:$id" ;; esac
-            [ -n "${queued[$id]:-}" ] && continue
-            queue+=("$id"); queued[$id]=1
-        done
-        IFS="$oldifs"
-    done
-    while [ "$i" -lt "${#queue[@]}" ]; do
-        id="${queue[$i]}"; i=$((i + 1))
-        steps=$((steps + 1))
-        [ "$steps" -gt 512 ] && die "dependency cycle near '$id'"
-        [ -n "${emitted[$id]:-}" ] && continue
-        page="${id%%:*}"; flag="${id#*:}"
-        kind=$(unit_kind "$page" "$flag")
-        [ -n "$kind" ] || die "unknown unit '$id'"
-        local ready=1
-        while IFS= read -r dep; do
-            [ -n "$dep" ] || continue
-            case "$dep" in
-                *:*) deppage="${dep%%:*}"; depflag="${dep#*:}" ;;
-                *)   deppage="$page"; depflag="$dep" ;;
-            esac
-            depkind=$(unit_kind "$deppage" "$depflag")
-            [ -n "$depkind" ] ||
-                die "$id: unknown dependency $deppage:$depflag"
-            dep="$deppage:$depflag"
-            [ -n "${emitted[$dep]:-}" ] || ready=0
-            if [ -z "${queued[$dep]:-}" ]; then
-                queue+=("$dep"); queued[$dep]=1
-            fi
-        done < <(unit_deps "$page" "$flag")
-        if [ "$ready" = 0 ]; then
-            queue+=("$id")
-            continue
-        fi
-        emitted[$id]=1
-        out+=("$id")
-    done
-    [ "${#out[@]}" -gt 0 ] && printf '%s\n' "${out[@]}"
+# Resolve same-page patch flags in dependency order for the patcher and stamp.
+patch_expand() {
+    local eng="$1" g="$2" dep
+    [ -n "${seen[$g]:-}" ] && return 0
+    seen[$g]=1
+    [ -n "$(patch_rel "$eng" "$g")" ] ||
+        die "unknown $eng patch flag '$g'"
+    while IFS= read -r dep; do
+        [ -n "$dep" ] || continue
+        case "$dep" in
+            *:*)
+                [ "${dep%%:*}" = "$eng" ] &&
+                    patch_expand "$eng" "${dep#*:}" ;;
+            *) patch_expand "$eng" "$dep" ;;
+        esac
+    done < <(unit_row patch "$eng" "$g" deps_abs)
+    out+=("$g")
 }
 
-# Compatibility view used by patch_apply, patchset_hash, patch_install_extra
-# and the build stamp: only same-page patch flags, in resolved order.  The
-# wider graph above never leaks artifact/source/other-page units into them.
 patch_resolve() {
-    local eng="${1:-}"; shift || true
-    local id page flag kind g x oldifs
+    local eng="$1"; shift
+    local -A seen=()
+    local -a out=()
+    local x g oldifs
     for x in "$@"; do
         oldifs="$IFS"; IFS=','
         for g in $x; do
             [ -n "$g" ] || continue
-            [ -n "$(patch_rel "$eng" "$g")" ] ||
-                die "unknown $eng patch flag '$g'"
+            patch_expand "$eng" "$g"
         done
         IFS="$oldifs"
     done
-    while IFS= read -r id; do
-        [ -n "$id" ] || continue
-        page="${id%%:*}"; flag="${id#*:}"
-        [ "$page" = "$eng" ] || continue
-        kind=$(unit_kind "$page" "$flag")
-        [ "$kind" = patch ] && printf '%s\n' "$flag"
-    done < <(unit_resolve "$eng" "$@")
+    [ "${#out[@]}" -gt 0 ] && printf '%s\n' "${out[@]}"
 }
 
 # Check out the upstreams.conf entry KEY under $VMM_SRC and print its path.
@@ -664,7 +504,7 @@ patch_apply() {
     printf '%s\n' "$wanted" > "$stamp"
 }
 
-# Install files declared with VMM_INSTALL after a virt-manager build.
+# Copy VMM_INSTALL helper modules after the engine installs its prefix.
 patch_install_extra() {
     local eng="${1:-}"; shift || true
     local -a flags=()
@@ -703,85 +543,6 @@ artifact_run() {
     "$run"
 }
 
-source_unit_checkout() {
-    local flag="$1" mode key tree
-    mode=$(source_field "$flag" VMM_MODE)
-    key=$(source_field "$flag" VMM_SOURCE)
-    tree=$(source_field "$flag" VMM_TREE)
-    [ -n "$key" ] || die "source $flag: VMM_SOURCE is required"
-    case "${mode:-overlay}" in
-        overlay)
-            tree="${tree:-$key}"
-            source_ensure "$key" "$VMM_SRC/$tree" >/dev/null
-            ;;
-        artifact) : ;;  # the owning artifact build step checks this out
-        external) : ;;  # host tree supplied by VMM_*_SRC
-        *) die "source $flag: unknown VMM_MODE '$mode'" ;;
-    esac
-}
-
-# VMM_INSTALL units run only after the engine's install step, when the prefix
-# directories they target actually exist.  One call keeps the installer's
-# per-patch dedupe effective across all selected flags.
-unit_install_run() {
-    local eng="$1" patches="$2" id flag kind
-    local -a install_flags=()
-    while IFS= read -r id; do
-        flag="${id#*:}"
-        kind=$(unit_kind "${id%%:*}" "$flag")
-        [ "$kind" = install ] && install_flags+=("${flag%-install}")
-    done < <(unit_resolve "$eng" "$patches")
-    if [ "${#install_flags[@]}" -gt 0 ]; then
-        patch_install_extra "$eng" "${install_flags[@]}"
-    fi
-    return 0
-}
-
-# One executor for a resolved unit.  Cross-page patch units are reported and
-# skipped: their own artifact build step applies them to their own tree.
-unit_run() {
-    local id="$1" tree="${2:-}" page flag kind
-    page="${id%%:*}"; flag="${id#*:}"
-    kind=$(unit_kind "$page" "$flag")
-    case "$kind" in
-        patch)
-            if [ "$page" != "${VMM_UNIT_ENGINE:-}" ]; then
-                note "skip $id (belongs to page $page)"
-                return 0
-            fi
-            patch_apply "$page" "$tree" "$flag"
-            ;;
-        artifact) artifact_run "$flag" ;;
-        source)   source_unit_checkout "$flag" ;;
-        # VMM_INSTALL helpers need the installed prefix directories, so they
-        # are still run by the engine after ninja install, not here.
-        install)  : ;;
-        tool)     : ;;  # tools are launched by install.sh after the build
-        *) die "no executor for unit kind '$kind'" ;;
-    esac
-}
-
-# Walk a closure in dependency order.  Same-page patches are grouped so the
-# generic patcher still applies/stamps them once; other kinds run in place.
-# build_engine dispatches through this for each engine.
-unit_closure_run() {
-    local eng="$1" tree="${2:-}"; shift 2 || true
-    local -a patches=()
-    local id page flag kind
-    VMM_UNIT_ENGINE="$eng"
-    while IFS= read -r id; do
-        [ -n "$id" ] || continue
-        page="${id%%:*}"; flag="${id#*:}"
-        kind=$(unit_kind "$page" "$flag")
-        if [ "$kind" = patch ] && [ "$page" = "$eng" ]; then
-            patches+=("$flag")
-            continue
-        fi
-        unit_run "$id" "$tree"
-    done < <(unit_resolve "$eng" "$@")
-    [ "${#patches[@]}" -gt 0 ] && patch_apply "$eng" "$tree" "${patches[@]}"
-    return 0
-}
 
 list_engines() {
     printf 'qemu|qemu|qemu\n'
@@ -1069,9 +830,18 @@ do_qemu() {
     : "${VMM_SRC:?VMM_SRC is not set}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
     qsrc="${VMM_QEMU_SRC:-$VMM_SRC/qemu-$(conf_get qemu lock)}"
-    case ",$patches," in
-        *reims,*) reims=1 ;;
-    esac
+    local -a resolved=()
+    local flag need_virgl=0 need_dxvk=0
+    while IFS= read -r flag; do
+        [ -n "$flag" ] && resolved+=("$flag")
+    done < <(patch_resolve qemu "$patches")
+    for flag in "${resolved[@]}"; do
+        case "$flag" in
+            reims) reims=1 ;;
+            gtk-egl|gtk-spice|gtk-reims|vmvga|vmvga-res)
+                need_virgl=1; need_dxvk=1 ;;
+        esac
+    done
     VMM_PREFIX="${VMM_PREFIX%/}"
 
     sanitize_cflags
@@ -1081,21 +851,29 @@ do_qemu() {
     local stage="$VMM_BUILD/dxvk"
     local qbuild="$VMM_BUILD/qemu-build"
     local qreal
-    # A new upstream lock has no checkout yet; source_reset fills it.
-    mkdir -p "$qsrc"
-    qreal="$(cd "$qsrc" && pwd)"
 
     mkdir -p "$VMM_BUILD" "$vprefix" "$VMM_PREFIX"
+    if [ ! -f "$qsrc/configure" ]; then
+        rm -rf "$qsrc"
+        source_ensure qemu "$qsrc"
+    fi
+    [ -f "$qsrc/configure" ] || die "missing QEMU source: $qsrc"
+    qreal="$(cd "$qsrc" && pwd)"
 
-    # Patch before configure so the tree is complete when it is probed.
-    # The unit closure also resolves the vendored artifacts/sources the
-    # selected flags depend on; their runners are cache-aware and no-op
-    # when already satisfied.
-    unit_closure_run qemu "$qsrc" "$patches"
-
-    [ -d "$qsrc" ] || die "missing QEMU source: $qsrc"
-    # vendor/source units in the closure have staged virgl, reims and dxvk
-    # and exported their build flags by this point.
+    if [ "$need_virgl" = 1 ]; then
+        [ -d "$VMM_SRC/virglrenderer" ] ||
+            source_ensure virglrenderer "$VMM_SRC/virglrenderer"
+        stage_virgl
+    fi
+    if [ "$need_dxvk" = 1 ]; then
+        do_dxvk >/dev/null
+        stage_dxvk
+    fi
+    if [ "$reims" = 1 ]; then
+        do_reims_vendored >/dev/null
+        stage_reims
+    fi
+    patch_apply qemu "$qsrc" "$patches"
 
     note "qemu configure (-Dsdl=disabled)"
     if [ -f "$qbuild/build.ninja" ] &&
@@ -1169,8 +947,7 @@ do_vm() {
     local jobs="${VMM_JOBS:-$(nproc 2>/dev/null || echo 4)}"
     source_ensure virt-manager "$src"
     [ -d "$src" ] || die "missing virt-manager source: $src"
-
-    unit_closure_run virt-manager "$src" "$patches"
+    patch_apply virt-manager "$src" "$patches"
 
     if [ -f "$build_dir/build.ninja" ]; then
         if ! meson setup --reconfigure "$build_dir" "$src" \
@@ -1190,6 +967,7 @@ do_vm() {
     CFLAGS="${VMM_CFLAGS:-}" CXXFLAGS="${VMM_CXXFLAGS:-}" \
         ninja -C "$build_dir" install || die "ninja install failed"
 
+    patch_install_extra virt-manager "$patches"
     note "virt-manager installed to $VMM_PREFIX"
 }
 
@@ -1213,7 +991,7 @@ do_ovmf() {
         command -v "$tool" >/dev/null || die "missing tool: $tool"
     done
 
-    unit_closure_run ovmf "$src" "$patches"
+    patch_apply ovmf "$src" "$patches"
 
     note "BaseTools"
     # GCC 15+ defaults to C23; the bundled Pccts tools need C11.  A stamp
@@ -1248,17 +1026,20 @@ do_ovmf() {
         mkdir -p "$src/Conf"
         cp "$src/BaseTools/Conf/tools_def.template" "$tools_def"
     fi
-    if ! grep -qE '^[[:space:]]*(DEBUG|RELEASE|NOOPT)_GCC5_[A-Z0-9_]*_CC_FLAGS *=.*-std=gnu17' "$tools_def"; then
-        sed -i '/^[[:space:]]*\(DEBUG\|RELEASE\|NOOPT\)_GCC5_[A-Z0-9_]*_CC_FLAGS *=/ s/$/ -std=gnu17 -Wno-error/' "$tools_def"
+    # Newer edk2 dropped GCC5 and uses GCC; support both snapshots.
+    local tc=GCC
+    grep -q '^[[:space:]]*DEBUG_GCC_' "$tools_def" || tc=GCC5
+    if ! grep -qE "^[[:space:]]*(DEBUG|RELEASE|NOOPT)_${tc}_[A-Z0-9_]*_CC_FLAGS *=.*-std=gnu17" "$tools_def"; then
+        sed -i "/^[[:space:]]*\(DEBUG\|RELEASE\|NOOPT\)_${tc}_[A-Z0-9_]*_CC_FLAGS *=/ s/$/ -std=gnu17 -Wno-error/" "$tools_def"
     fi
     local build="$src/BaseTools/BinWrappers/PosixLike/build"
-    local fv="$src/Build/OvmfX64/RELEASE_GCC5/FV"
+    local fv="$src/Build/OvmfX64/RELEASE_${tc}/FV"
 
     build_one() {
         local name="$1" code="$2" vars="$3"; shift 3
         note "$name"
         rm -rf "$src/Build/OvmfX64"
-        ( cd "$src" && "$build" -a X64 -t GCC5 -b RELEASE \
+        ( cd "$src" && "$build" -a X64 -t "$tc" -b RELEASE \
             -p OvmfPkg/OvmfPkgX64.dsc -D FD_SIZE_4MB "$@" -n "$jobs" )
         mkdir -p "$out"
         cp "$fv/OVMF_CODE.fd" "$out/$code"
@@ -1282,11 +1063,6 @@ build_engine() {
     local eng="${1:-}" patches="${2:-}" stamp wanted g rel lock moddir
     : "${VMM_PREFIX:?VMM_PREFIX is not set}"
     stamp="$VMM_PREFIX/.vmm-build-$eng"
-
-    # Validate the full dependency graph before dispatch.  The stamp below
-    # stays on the historical patch-only view so existing prefixes do not
-    # rebuild; staging is still performed by the engine functions.
-    unit_resolve "$eng" "$patches" >/dev/null
 
     # Identity of this build: engine, requested flags, patch contents and the
     # upstream lock.  No prefix path, so a moved prefix keeps its stamp.
@@ -1328,12 +1104,8 @@ build_engine() {
         ovmf)         do_ovmf "$patches" ;;
         *) die "unknown engine '$eng'" ;;
     esac
-    unit_install_run "$eng" "$patches"
     printf '%s\n' "$wanted" > "$stamp"
 }
-
-# All kinds in the one record shape.  --list (used by install.sh) deliberately
-# stays the old selectable view; this is the graph view for dry runs.
 
 case "${1:-}" in
     --list)         unit_list ;;

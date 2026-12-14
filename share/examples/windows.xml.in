@@ -163,8 +163,12 @@
       <image compression='off'/>
     </graphics>
     <sound model='ich9'>
+      <audio id='1'/>
     </sound>
-    <audio id='1' type='pulseaudio'/>
+    <audio id='1' type='pipewire' timerPeriod='10000'>
+      <input latency='100000' bufferLength='100000'/>
+      <output latency='100000' bufferLength='100000'/>
+    </audio>
     <video>
       <model type='none'/>
     </video>
@@ -192,6 +196,8 @@
     <qemu:arg value='qemu-xhci,p2=15,p3=15,id=xhci2,bus=pcie.0,addr=0x1a'/>
     <qemu:arg value='-device'/>
     <qemu:arg value='usb-tablet,trackpad=ptp,bus=xhci2.0,port=1'/>
+    <qemu:arg value='-device'/>
+    <qemu:arg value='usb-tablet,id=tablet,bus=xhci2.0,port=2'/>
   </qemu:commandline>
 </domain>
 

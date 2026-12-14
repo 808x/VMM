@@ -36,9 +36,18 @@
 
 VMM is not a disk image and not a distro. It is **source plus patches**: a set of pinned upstream checkouts, an additive patch series, and a small installer that assembles them into a relocatable prefix. Nothing personal is baked into the templates — disks, UUIDs and host paths are filled in locally.
 
-The two supplied profiles are meant to be edited, not treated as appliances. They start with sane virtual hardware (virtio NIC, balloon, RNG, xHCI, virtio inputs) and no hardcoded guest PCI addresses, so libvirt assigns topology at define time.
+Maintainer map: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and
+[`docs/PATCH-STACK.md`](docs/PATCH-STACK.md).
+
+The supplied profiles are meant to be edited, not treated as appliances. They start with sane virtual hardware (virtio NIC, balloon, RNG, xHCI, virtio inputs) and no hardcoded guest PCI addresses, so libvirt assigns topology at define time.
 
 Everything runs against **session libvirt** (`qemu:///session`); no system-wide domain is created or modified.
+
+If you define the same domains under `qemu:///system`, QEMU runs as the user
+configured in `/etc/libvirt/qemu.conf`. Keep the profile's `RUNTIME_DIR` on
+that user's PipeWire runtime; the default now derives it from the prefix owner.
+System libvirt also gives QEMU a private `/dev`, so the evdev touchpad is not
+available there; use session libvirt for gesture testing.
 
 ## Highlights
 
@@ -76,7 +85,7 @@ For unattended installs you can skip the menu by giving every component flag:
 
 ```sh
 ./install.sh --qemu:bin=compile --qemu:patch=gtk-egl,gtk-spice,vmvga,vmvga-res \
-             --virtmgr:bin=compile --virtmgr:patch=pci-menu,reparent,usb-cache,usb-menu \
+             --virtmgr:bin=compile --virtmgr:patch=pci-menu,reparent,usb-menu \
              --ovmf:bin=compile --ovmf:patch=nomessage,nosplash \
              --tool=libvirt,xml,verify,desktop-item
 ```
@@ -125,7 +134,7 @@ The template pair (`share/examples/*.xml.in`) contains no guest-side addresses a
 ./install.sh --ovmf:code=PATH --ovmf:vars=PATH
 ./install.sh --ovmf:patch=nomessage,nosplash
 ./install.sh --virtmgr:bin=compile|skip|link:/usr/bin/virt-manager
-./install.sh --virtmgr:patch=pci-menu,reparent,usb-cache,usb-menu
+./install.sh --virtmgr:patch=pci-menu,reparent,usb-menu
 ./install.sh --tool=deps,vfio,xml,libvirt,iommu,verify,desktop-item,clean-sources
 ./install.sh --list-patches
 ./install.sh --dry-run
@@ -140,21 +149,32 @@ Patch names are the flag names from `--list-patches`. An empty `--*:patch=` mean
 
 ### QEMU patches
 
-| Flag | What it does |
-| --- | --- |
-| `gtk-egl` | Re-blit on focus arrival and skip EGL swaps on hidden windows, so a reparented or unmapped GL console does not wedge. |
-| `gtk-spice` | Exempt the SPICE display channel from the GL compatibility probe, keeping agent, USB and clipboard channels alive alongside a GL console. |
-| `vmvga` | Merge the qemu-vmvga overlay: VMware SVGA 3D with host-side DXVK rendering and the vmport RPC extensions it needs. |
-| `vmvga-res` | Host-driven guest resolution: `disp-width`/`disp-height` properties, topology registers and bounded `Resolution_Set` delivery over the TCLO channel. Depends on `vmvga`; it patches the overlay tree, not upstream QEMU. |
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `gtk-egl` | yes | Re-blit on focus arrival and skip EGL swaps on hidden windows, so a reparented or unmapped GL console does not wedge. |
+| `gtk-spice` | yes | Exempt the SPICE display channel from the GL compatibility probe, keeping agent, USB and clipboard channels alive alongside a GL console. |
+| `vmvga` | yes | Merge the qemu-vmvga overlay: VMware SVGA 3D with host-side DXVK rendering and the vmport RPC extensions it needs. |
+| `vmvga-res` | yes | Host-driven guest resolution via `disp-width`/`disp-height`, topology registers and bounded `Resolution_Set` delivery. Depends on `vmvga`. |
+| `reims` | no | Reims virtual GPU; needs the vendored library and the QEMU virtio/fifo patches. |
+| `gtk-reims` | no | Draw Reims frames into the QEMU GTK widget without EGL readback. Depends on `reims`. |
+| `fifo-virtio` | no | Direct virtio-vga-gl blob scanout presentation. Depends on `gtk-reims`. |
+| `fifo-vmvga` | no | Host-side DXVK scanout readback and damage tracking for Windows vmvga guests. |
+| `usb-trackpad` | no | Precision Touchpad (PTP) or Apple trackpad with multi-touch, evdev input and a visible guest cursor. |
+| `macos-kbd` | no | Give `usb-kbd` a macOS profile: swap Ctrl/Cmd, fix PrintScreen/Delete. |
+
+`fifo-vmvga` and `usb-trackpad` currently need the earlier `fifo-virtio`
+context even though their headers say no dependencies. See
+[`docs/PATCH-STACK.md`](docs/PATCH-STACK.md) for the working chain.
 
 ### virt-manager patches
 
-| Flag | What it does |
-| --- | --- |
-| `pci-menu` | Curated PCIe hotplug submenu and device picker that excludes boot displays and mounted filesystems. |
-| `reparent` | Embeds QEMU's GTK window into the console viewport with a zero-flicker X shim; keeps SPICE for non-video channels. |
-| `usb-cache` | Caches USB device state to work around the spice-gtk GI ownership bug. |
-| `usb-menu` | USB hotplug submenu; pulls in `usb-cache`. |
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `pci-menu` | yes | Curated PCIe hotplug submenu and device picker that excludes boot displays and mounted filesystems. |
+| `reparent` | yes | Embeds QEMU's GTK window into the console viewport with a zero-flicker X shim; keeps SPICE for non-video channels. |
+| `usb-menu` | yes | USB hotplug submenu with a signal-fed device cache. |
+| `macos-keys` | yes | Translate logical macOS Send Keys combos back to the physical keys QEMU expects. |
+| `console-size` | yes | Match the guest video mode to the virt-manager console size at VM start. |
 
 ### OVMF patches
 
@@ -185,14 +205,18 @@ Source tree:
 
 ```
 install.sh              orchestration, flags, TUI
-tools/build.sh          patch discovery/order, engine builds, dxvk staging
+tools/build.sh          engines, patch discovery/order, artifact staging
+tools/lib.sh            helpers shared by build and tool scripts
 tools/upstreams.conf    pinned URLs, floors and locks
-patches/                one directory per engine; metadata in file headers
+tools/host, tools/after host setup and post-install tools
+patches/<engine>/       patches plus patch-owned modules; metadata in headers
+share/artifacts/        vendored artifact recipes
+share/bin/              vmm-qemu, vmm-define, vmm-host-tools, vmm-relocate, vmm-vfio-ctl
 share/examples/         profile.conf.in and the three domain templates
-share/bin/              vmm-qemu, vmm-define
-share/vendor/           dxvk-native prebuilt tarball, embed shim source
-share/firmware/OVMF/    bundled firmware
-src/ build/ state/      runtime caches (not part of the shipped package)
+share/vendor/           prebuilt dxvk/reims tarballs, embed shim source
+share/firmware/         OVMF images and the Reims option ROM
+docs/                   architecture, patch stack, code notes, deep dives
+src/ build/ state/      caches and logs (not shipped; clean-sources removes them)
 ```
 
 Installed prefix:
@@ -204,8 +228,8 @@ prefix/
   bin/virt-manager          patched fork
   bin/vmm-qemu              libvirt emulator wrapper
   bin/vmm-define            template renderer and two-way sync
-  bin/qemu-system-x86_64    QEMU 11.1.3 + patches
-  lib/                      virglrenderer + dxvk-native 3.1.1 (prebuilt)
+  bin/qemu-system-x86_64    QEMU 11.2.0-rc4 + patches
+  lib/                      virglrenderer + dxvk-native (locks in upstreams.conf)
   libexec/                  virgl_render_server, qemu-embed-shim.so
   share/firmware/OVMF/      OVMF CODE/VARS
   share/examples/           rendered domain XML
@@ -218,12 +242,22 @@ Linux with KVM, libvirt (session daemon), Python 3 + PyGObject, GTK3, spice-gtk,
 
 ## Reproducibility
 
-- Upstream locks (QEMU 11.1.3, virt-manager v5.1.0, vmvga `d5bb723f…`, virglrenderer `18dbf187…`, dxvk-native v3.1.1) are in `tools/upstreams.conf`.
+- Upstream locks (QEMU 11.2.0-rc4, virt-manager v5.1.0, vmvga `d5bb723f…`, virglrenderer `18dbf187…`, dxvk-native v3.2.1, reims `3731afd9…`) are in `tools/upstreams.conf`.
 - Patch/tool records are declared in leading `VMM_*` comment headers: `VMM_PAGE`, `VMM_FLAG`, `VMM_NAME`, `VMM_DESC`, optional `VMM_DEPS`, `VMM_TICK`, `VMM_SUDO`, `VMM_POST`, `VMM_SOURCE`, `VMM_INSTALL`, `VMM_VAR`, `VMM_PHASE`, `VMM_ARGS`.
 - `NNNN-name` files are read in `LC_ALL=C` order; that order is execution order.
 - The patched-tree stamp is an md5 of patch contents, not of flag names, so editing a patch invalidates it.
 
 ---
+
+## Maintainer docs
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — layers, install/runtime
+  flows, invariants and where to change what.
+- [`docs/PATCH-STACK.md`](docs/PATCH-STACK.md) — patch order, dependencies
+  and the QEMU reims/fifo chain.
+- [`docs/CODE-NOTES.md`](docs/CODE-NOTES.md) — rationale moved out of source.
+- [`docs/DEBUG.md`](docs/DEBUG.md), [`docs/TRACKPAD*.md`](docs/TRACKPAD.md) —
+  subsystem deep dives.
 
 ## License
 
@@ -234,7 +268,7 @@ VMM is free software under the [GNU GPL v2 or later](LICENSE). Third-party compo
 - **[QEMU](https://www.qemu.org/)** — GPL-2.0-or-later. Emulator and OVMF/edk2 snapshot.
 - **[virt-manager](https://virt-manager.org/)** — GPL-2.0-or-later. Base of the patched fork.
 - **[qemus/qemu-vmvga](https://github.com/qemus/qemu-vmvga)** — the VMware SVGA 3D overlay and vmport extensions.
-- **[doitsujin/dxvk](https://github.com/doitsujin/dxvk)** — zlib/libpng license. The prebuilt dxvk-native 3.1.1 libraries used by the vmvga D3D path.
+- **[doitsujin/dxvk](https://github.com/doitsujin/dxvk)** — zlib/libpng license. The dxvk-native libraries used by the vmvga D3D path (lock in `tools/upstreams.conf`).
 - **[virgl/virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer)** — MIT. Venus/virgl support for the CachyOS GL console.
 - **EDK II / OVMF** — BSD-2-Clause-Patent. Firmware images and the silent-boot patches.
 

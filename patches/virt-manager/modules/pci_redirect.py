@@ -46,10 +46,8 @@ VMM_VFIO_CTL = "/usr/local/sbin/vmm-vfio-ctl"
 _session_bound = set()
 
 def _as_int(val):
-    if val is None:
-        return None
     try:
-        return int(str(val), 0)
+        return int(str(val), 0) if val is not None else None
     except ValueError:
         return val
 
@@ -61,11 +59,7 @@ def nodedev_pci_addr(nodedev):
     return hostdev_pci_addr(nodedev)
 
 def nodedev_iommu_group(nodedev):
-    """Number from <capability><iommuGroup>, if any.
-
-    virtinst 5.1 does not expose an iommu_group property; newer versions
-    may.  Fall back to the node XML so both work.
-    """
+    """Number from <capability><iommuGroup>, if any."""
     try:
         return nodedev.iommu_group
     except AttributeError:
@@ -101,7 +95,6 @@ def device_label(xmlobj, detailed=False):
     return desc
 
 def nodedev_from_addr(conn, addr):
-
     try:
         for dev in conn.filter_nodedevs("pci"):
             if nodedev_pci_addr(dev.xmlobj) == addr:
@@ -181,18 +174,13 @@ def _xml_pci_addrs(vm, flags):
         return []
 
 def live_pci_addrs(vm):
-
     return _xml_pci_addrs(vm, 0)
 
 def config_pci_addrs(vm):
-
     return _xml_pci_addrs(vm, libvirt.VIR_DOMAIN_XML_INACTIVE)
 
 def state_pci_addrs(vm):
-
-    if vm.is_active():
-        return live_pci_addrs(vm)
-    return config_pci_addrs(vm)
+    return live_pci_addrs(vm) if vm.is_active() else config_pci_addrs(vm)
 
 def _config_hostdev(vm, addr):
     try:
@@ -253,9 +241,9 @@ def is_usb_host(nodedev):
             pci_class_progif(nodedev) in PCI_USB_HOST_PROGIFS)
 
 def is_useful_class(nodedev):
-    if pci_class_base(nodedev) == 0x0c:
-        return is_usb_host(nodedev)
-    return pci_class_base(nodedev) in PCI_USEFUL_BASE_CLASSES
+    base = pci_class_base(nodedev)
+    return is_usb_host(nodedev) if base == 0x0c \
+        else base in PCI_USEFUL_BASE_CLASSES
 
 def is_redirectable_class(nodedev):
     base = pci_class_base(nodedev)
@@ -301,12 +289,8 @@ def _mountinfo():
     path = os.path.join(PROC_ROOT, "self", "mountinfo")
     for line in _read_text(path).splitlines():
         fields = line.split()
-        if len(fields) < 5:
-            continue
-        majmin = fields[2]
-        if _sysfs_block_path(majmin) is None:
-            continue
-        ret.append((majmin, _unescape_mountpoint(fields[4])))
+        if len(fields) >= 5 and _sysfs_block_path(fields[2]):
+            ret.append((fields[2], _unescape_mountpoint(fields[4])))
     return ret
 
 def _swap_majmin(path, mounts):
@@ -330,7 +314,6 @@ def _swap_majmin(path, mounts):
     return best[0] if best else None
 
 def host_critical_mounts():
-
     mounts = _mountinfo()
     entries = list(mounts)
     swaps = os.path.join(PROC_ROOT, "swaps")
@@ -355,20 +338,6 @@ def host_critical_mounts():
 def host_critical_pci_addrs():
     """Controllers behind any mounted filesystem or active swap."""
     return set(host_critical_mounts())
-
-def _critical_iommu_groups(devs, critical):
-
-    groups = set()
-    for dev in devs:
-        try:
-            if nodedev_pci_addr(dev.xmlobj) not in critical:
-                continue
-            group = nodedev_iommu_group(dev.xmlobj)
-            if group is not None:
-                groups.add(group)
-        except Exception:  # pragma: no cover
-            log.debug("Error inspecting PCI nodedev %s", dev, exc_info=True)
-    return groups
 
 def _filter_pci_devices(devs):
     ret = []
@@ -407,7 +376,15 @@ def _classify_pci_devices(vm, attached=None):
     except Exception:  # pragma: no cover
         log.debug("Error listing PCI nodedevs", exc_info=True)
         devs = []
-    groups = _critical_iommu_groups(devs, critical)
+    groups = set()
+    for dev in devs:
+        try:
+            if nodedev_pci_addr(dev.xmlobj) in critical:
+                group = nodedev_iommu_group(dev.xmlobj)
+                if group is not None:
+                    groups.add(group)
+        except Exception:  # pragma: no cover
+            log.debug("Error inspecting PCI nodedev %s", dev, exc_info=True)
 
     visible = []
     hidden = []
@@ -627,7 +604,6 @@ def _dialog_toggled(chk, vm, inerr, addr):
     toggle_device(chk, vm, inerr, addr)
 
 def show_pci_redirect_dialog(vm, parent):
-
     dialog = Gtk.Dialog(title="", parent=parent)
     dialog.set_modal(True)
     dialog.set_resizable(False)

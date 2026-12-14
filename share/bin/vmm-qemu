@@ -1,6 +1,5 @@
 #!/bin/bash
-# QEMU launcher for libvirt.  The domain emulator points here so the
-# profile, render server, shim and Vulkan ICD filter travel with the tree.
+# QEMU launcher for libvirt; the domain emulator points here.
 set -u
 BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="$(dirname "$BIN")"
@@ -30,8 +29,7 @@ export PATH="$PREFIX/qemu/bin:$PREFIX/qemu/libexec${PATH:+:$PATH}"
 export LD_LIBRARY_PATH="$PREFIX/lib:$PREFIX/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 [ -x "$PREFIX/libexec/virgl_render_server" ] &&
     export RENDER_SERVER_EXEC_PATH="$PREFIX/libexec/virgl_render_server"
-# The external shim is the fallback; the X create watcher in virt-manager
-# is the primary path.  VMM_EMBED_SHIM=0 tests the watcher alone.
+# External shim fallback; VMM_EMBED_SHIM=0 tests the watcher alone.
 if [ "${VMM_EMBED_SHIM:-1}" = 1 ] &&
    [ -f "$PREFIX/libexec/qemu-embed-shim.so" ]; then
     export LD_PRELOAD="$PREFIX/libexec/qemu-embed-shim.so${LD_PRELOAD:+:$LD_PRELOAD}"
@@ -62,8 +60,7 @@ export REIMS_VGPU_LOG="${REIMS_VGPU_LOG:-warn}"
 export REIMS_VGPU_WINDOW_CAPTURE="${REIMS_VGPU_WINDOW_CAPTURE:-0}"
 [ "${VMM_EMBED_SHIM:-1}" = 1 ] && export VIRTMGR_HIDE_WINDOW=1
 
-# ---- host touchpad -> guest PTP bridge --------------------------------
-# Native evdev is the only source; the device path is injected below.
+# Host touchpad -> guest PTP bridge; evdev is the only source.
 have_trackpad=0
 guest_name=""
 prev=""
@@ -78,8 +75,7 @@ for a in "$@"; do
     prev=$a
 done
 
-# Console viewport size written by virt-manager; seed the video device's
-# initial mode so the guest does not boot at 640x480 and then resize.
+# Seed the initial video mode from virt-manager's console size.
 console_w=0
 console_h=0
 if [ -n "$guest_name" ] && [ -r "$PREFIX/state/console-$guest_name.size" ]; then
@@ -117,7 +113,7 @@ if [ "$console_w" -gt 1 ] && [ "$console_h" -gt 1 ]; then
     esac
 fi
 
-# Pick a host pad with absolute MT contact axes; prefer a named touchpad.
+# Prefer a named touchpad with absolute MT contact axes.
 find_touchpad() {
     local d hex val name fallback=""
     for d in /sys/class/input/event*/device; do
@@ -138,7 +134,7 @@ find_touchpad() {
     [ -n "$fallback" ] && printf '%s\n' "$fallback"
 }
 
-# The device model gained evdev= in this tree; skip it on older binaries.
+# Skip evdev= on QEMU builds that lack it.
 qemu_has_evdev() {
     "$QEMU" -device usb-trackpad,help 2>/dev/null | grep -q 'evdev=<str>'
 }

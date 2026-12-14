@@ -691,10 +691,18 @@ static void hid_trackpad_apple_put_le16(uint8_t *p, uint16_t v)
  * Host surface size: from the evdev ABS ranges and resolution when
  * available.  Never a fixed pad model.
  */
+static uint16_t hid_trackpad_mm_to_phys(int mm)
+{
+    int64_t v = (int64_t)mm * 10 / 254; /* 0.01 inch */
+
+    return v > 0xffff ? 0xffff : (uint16_t)v;
+}
+
 void hid_trackpad_set_surface(HIDTrackpadState *tp, int mm_x, int mm_y)
 {
     uint8_t *d = hid_trackpad_report_desc_rw;
     bool do_x = tp && mm_x > 0, do_y = tp && mm_y > 0;
+    bool found_x = false, found_y = false;
     uint16_t px = 0, py = 0;
     int i;
 
@@ -703,21 +711,33 @@ void hid_trackpad_set_surface(HIDTrackpadState *tp, int mm_x, int mm_y)
     }
     if (do_x) {
         tp->surface_mm_x = mm_x;
-        px = (uint16_t)((int64_t)mm_x * 10 / 254); /* 0.01 inch */
+        px = hid_trackpad_mm_to_phys(mm_x);
     }
     if (do_y) {
         tp->surface_mm_y = mm_y;
-        py = (uint16_t)((int64_t)mm_y * 10 / 254);
+        py = hid_trackpad_mm_to_phys(mm_y);
     }
     for (i = 0; i + 6 < HID_TP_DESC_SIZE; i++) {
         if (do_x && d[i] == 0x09 && d[i + 1] == 0x30 && d[i + 2] == 0x35 &&
             d[i + 3] == 0x00 && d[i + 4] == 0x46) {
             d[i + 5] = px & 0xff;
             d[i + 6] = px >> 8;
+            found_x = true;
         }
         if (do_y && d[i] == 0x46 && d[i + 3] == 0x09 && d[i + 4] == 0x31) {
             d[i + 1] = py & 0xff;
             d[i + 2] = py >> 8;
+            found_y = true;
+        }
+    }
+    if (hid_trackpad_trace()) {
+        fprintf(stderr, "VMVGA-TOUCH surface %dx%d mm, ptp %ux%u\n",
+                mm_x, mm_y, px, py);
+        if (do_x && !found_x) {
+            fprintf(stderr, "VMVGA-TOUCH surface: X descriptor pattern missing\n");
+        }
+        if (do_y && !found_y) {
+            fprintf(stderr, "VMVGA-TOUCH surface: Y descriptor pattern missing\n");
         }
     }
 }
@@ -740,6 +760,8 @@ static void hid_trackpad_apple_surface(HIDTrackpadState *tp, uint8_t *d9)
     if (h <= 0) {
         h = 11040;
     }
+    w = MIN(w, 0xffff);
+    h = MIN(h, 0xffff);
     hid_trackpad_apple_put_le16(d9 + 1, w);
     hid_trackpad_apple_put_le16(d9 + 5, h);
 }

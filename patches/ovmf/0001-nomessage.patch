@@ -4,8 +4,8 @@
 # VMM_DESC: Show firmware boot messages only when something fails
 # VMM_DEPS: -
 # VMM_TICK: yes
---- a/OvmfPkg/Library/PlatformBmPrintScLib/StatusCodeHandler.c	2026-11-21 22:01:55.101285517 +0530
-+++ b/OvmfPkg/Library/PlatformBmPrintScLib/StatusCodeHandler.c	2026-11-21 22:01:55.121284829 +0530
+--- a/OvmfPkg/Library/PlatformBmPrintScLib/StatusCodeHandler.c
++++ b/OvmfPkg/Library/PlatformBmPrintScLib/StatusCodeHandler.c
 @@ -204,16 +204,7 @@
    //
    // Print the message to the console.
@@ -21,6 +21,6 @@
 -      );
 -  } else {
 +  if ((Value == mLoadFail) || (Value == mStartFail)) {
-     Print (
-       L"%a: failed to %a %s \"%s\" from %s: %r\n",
-       gEfiCallerBaseName,
+     EFI_STATUS  ReturnStatus;
+ 
+     ReturnStatus = ((EFI_RETURN_STATUS_EXTENDED_DATA *)Data)->ReturnStatus;

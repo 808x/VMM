@@ -136,15 +136,6 @@ class _XConfigureEvent(ctypes.Structure):
         ("window", ctypes.c_ulong),
     ]
 
-class _XPropertyEvent(ctypes.Structure):
-    _fields_ = [
-        ("type", ctypes.c_int),
-        ("serial", ctypes.c_ulong),
-        ("send_event", ctypes.c_int),
-        ("display", ctypes.c_void_p),
-        ("window", ctypes.c_ulong),
-    ]
-
 class _XDestroyWindowEvent(ctypes.Structure):
     _fields_ = [
         ("type", ctypes.c_int),
@@ -156,30 +147,25 @@ class _XDestroyWindowEvent(ctypes.Structure):
     ]
 
 class _XerrGuard:
-    """Install a silent X error handler for the duration of a call.
-
-    Raw Xlib calls are not covered by GDK's traps; an async BadWindow on a
-    closing QEMU window reaches the default handler, which exits the
-    process.  Callers must XSync before leaving.
-    """
+    """Install a silent X error handler for the duration of a call."""
 
     def __init__(self):
         self._old = None
 
     def __enter__(self):
-        lib = get_xlib()
+        lib = _xlib()
         handler = ctypes.cast(lib._silent_handler, ctypes.c_void_p)
         self._old = lib.XSetErrorHandler(handler)
         return self
 
     def __exit__(self, *exc):
         if self._old:
-            get_xlib().XSetErrorHandler(self._old)
+            _xlib().XSetErrorHandler(self._old)
             self._old = None
         return False
 
-def get_xlib():
-    lib = getattr(get_xlib, "_lib", None)
+def _xlib():
+    lib = getattr(_xlib, "_lib", None)
     if lib is not None:
         return lib
     lib = ctypes.CDLL(ctypes.util.find_library("X11"))
@@ -193,14 +179,6 @@ def get_xlib():
     lib._silent_handler = _silent_xerror_handler
     lib.XSetErrorHandler.argtypes = [ctypes.c_void_p]
     lib.XSetErrorHandler.restype = ctypes.c_void_p
-    get_xlib._lib = lib
-    return lib
-
-def _xlib():
-    lib = get_xlib()
-    if getattr(lib, "_embed_ready", False):
-        return lib
-
     lib.XInitThreads.argtypes = []
     lib.XInitThreads.restype = ctypes.c_int
     lib.XInitThreads()
@@ -268,7 +246,7 @@ def _xlib():
                                        ctypes.POINTER(ctypes.c_void_p)]
     lib.XGetWindowProperty.restype = ctypes.c_int
     lib.XFree.argtypes = [ctypes.c_void_p]
-    lib._embed_ready = True
+    _xlib._lib = lib
     return lib
 
 def _xdisplay(gdk_display):
@@ -363,13 +341,7 @@ def _xwindow_title(lib, dpy, win, atom):
     return _xprop(lib, dpy, win, atom) or b""
 
 class _XCreateWatcher:
-    """Watch root CreateNotify for a registered QEMU PID.
-
-    Started when the module is imported, before a domain can map its GTK
-    window.  The viewer registers its QEMU PID later; buffered CreateNotify
-    candidates are matched at that point, so the initial window is caught
-    even though the viewer attaches after QEMU starts.
-    """
+    """Watch root CreateNotify for a registered QEMU PID."""
 
     def __init__(self):
         self.lib = _xlib()
@@ -443,7 +415,7 @@ class _XCreateWatcher:
                         self._watch(cev.window)
                 elif ev.type == _PROPERTY_NOTIFY:
                     pev = ctypes.cast(
-                        buf, ctypes.POINTER(_XPropertyEvent)).contents
+                        buf, ctypes.POINTER(_XAnyEvent)).contents
                     with self._lock:
                         candidate = pev.window in self._candidates
                     if candidate:
@@ -667,10 +639,8 @@ class GtkEmbedSpiceViewer(SpiceViewer):
             alloc = self._gtk_viewport.get_allocation()
             width, height = alloc.width, alloc.height
             if width <= 1 or height <= 1:
-                top = self._gtk_viewport.get_toplevel()
-                if top:
-                    alloc = top.get_allocation()
-                    width, height = alloc.width, alloc.height
+                alloc = self._gtk_viewport.get_toplevel().get_allocation()
+                width, height = alloc.width, alloc.height
         self._create_watcher = watcher
         watcher.register(self._qemu_pid, self._vm.get_name(),
                          self._on_qemu_window_created, width, height)
@@ -688,8 +658,7 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         if not watcher:
             return
         try:
-            # Size and unmap before the main loop can paint the standalone
-            # window, so its first mapped frame is the VMM console size.
+            # Size and unmap before the first standalone frame.
             watcher.arm(win, width, height)
             GLib.idle_add(self._adopt_created_window, win)
         except Exception as e:
@@ -790,27 +759,21 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         self._gtk_viewport.add(self._drawing_area)
         self._gtk_viewport.show_all()
 
-        # If the viewport X window dies while the QEMU window is still
-        # inside it, QEMU's GDK exits on BadWindow.  Park it first.
+        # Park QEMU before the viewport X window dies.
         self._gtk_viewport.connect("unrealize", self._on_viewport_unrealize)
 
         self._display = self._drawing_area
         self.emit("add-display-widget", self._gtk_viewport)
 
-        self._hook_viewport_resize(self._gtk_viewport)
+        self._gtk_viewport.connect(
+            "size-allocate", self._on_viewport_size_allocate)
+        self._resize_widget = self._gtk_viewport
         for widget in (self._drawing_area, self._gtk_viewport):
             widget.connect("focus-in-event", self._on_console_focus_event)
             widget.connect("button-press-event", self._on_console_focus_event)
 
     def _embed_container(self, lib, xd, gwin, w, h):
-        """A plain X container inside the viewport, sized by us.
-
-        Reparenting QEMU straight into GTK's viewport window makes GTK and
-        X fight over its size on every layout: the guest's mode and the
-        drawable disagree by a pixel or two (jitter), and a stale allocation
-        leaves the guest on 640x480 with no DISPLAY_CHANGED. GTK only sizes
-        the viewport; we size this container and the QEMU child inside it.
-        """
+        """A plain X container inside the viewport, sized by us."""
         existing = getattr(self, "_embed_container_xid", 0)
         if existing:
             if w > 1 and h > 1:
@@ -833,9 +796,7 @@ class GtkEmbedSpiceViewer(SpiceViewer):
             return False
 
         viewport = self._gtk_viewport
-        # Never embed into an unrealized/hidden page: QEMU's first map
-        # would be swallowed with no viewable parent, and the poll would
-        # keep re-adopting a window nobody can see.
+        # Never embed into an unrealized page.
         if not viewport.get_realized():
             viewport.realize()
         gwin = viewport.get_window()
@@ -894,10 +855,6 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         top.connect("focus-in-event", self._on_console_focus_event)
         self._toplevel_focus_hooked = True
 
-    def _hook_viewport_resize(self, viewport):
-        viewport.connect("size-allocate", self._on_viewport_size_allocate)
-        self._resize_widget = viewport
-
     def _on_viewport_size_allocate(self, widget, allocation):
         if (self._qemu_xid and allocation.width > 1
                 and allocation.height > 1):
@@ -938,7 +895,6 @@ class GtkEmbedSpiceViewer(SpiceViewer):
         return False
 
     def _on_viewport_unrealize(self, viewport):
-        ignore = viewport
         if self._reparented and self._qemu_xid:
             self._unreparent_gtk_window()
             # The console page can come back (page switch, domain restart).
@@ -968,7 +924,7 @@ class GtkEmbedSpiceViewer(SpiceViewer):
                 pass
             self._resize_widget = None
 
-        xd = None
+        lib = xd = None
         try:
             viewport = self._gtk_viewport
             lib = _xlib()

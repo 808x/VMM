@@ -1,6 +1,0 @@
-# VMM_PAGE: source
-# VMM_FLAG: vmvga
-# VMM_NAME: vmvga overlay source
-# VMM_DESC: Upstream vmvga checkout merged by the qemu vmvga patch.
-# VMM_SOURCE: vmvga
-# VMM_MODE: overlay

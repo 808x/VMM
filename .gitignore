@@ -9,3 +9,6 @@ __pycache__/
 
 /tools/replay-touchpad
 /tools/replay-hold
+/prefix.old/
+/prefix.new/
+/state/

@@ -235,3 +235,39 @@
  
      # type='usb' options
      device = XMLProperty("./capability/device")
+--- a/virtManager/manager.py
++++ b/virtManager/manager.py
+@@ -752,7 +752,8 @@
+             text = _("_Run")
+         strip_text = text.replace("_", "")
+ 
+-        self.vmmenu.change_run_text(text)
++        if self.vmmenu is not None:
++            self.vmmenu.change_run_text(text)
+         self.widget("vm-run").set_label(strip_text)
+ 
+     def update_current_selection(self, ignore=None):
+--- a/virtManager/vmwindow.py
++++ b/virtManager/vmwindow.py
+@@ -384,7 +384,9 @@
+             text = _("_Run")
+         strip_text = text.replace("_", "")
+ 
+-        self.widget("details-vm-menu").get_submenu().change_run_text(text)
++        submenu = self.widget("details-vm-menu").get_submenu()
++        if submenu is not None:
++            submenu.change_run_text(text)
+         self.widget("control-run").set_label(strip_text)
+ 
+     def _refresh_title(self):
+@@ -424,7 +426,9 @@
+             pauseTooltip = _("Pause the virtual machine")
+         self.widget("control-pause").set_tooltip_text(pauseTooltip)
+ 
+-        self.widget("details-vm-menu").get_submenu().update_widget_states(vm)
++        submenu = self.widget("details-vm-menu").get_submenu()
++        if submenu is not None:
++            submenu.update_widget_states(vm)
+         self.set_pause_state(paused)
+ 
+         errmsg = self.vm.snapshots_supported()
