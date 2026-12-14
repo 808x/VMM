@@ -1,7 +1,7 @@
 # VMM_PAGE: qemu
-# VMM_FLAG: fifo-virtio
-# VMM_NAME: FIFO-VirtIO direct scanout presentation
-# VMM_DESC: Present virtio-vga-gl blob scanouts directly in the GTK window, skipping EGL readback
+# VMM_FLAG: gtk-virgl
+# VMM_NAME: Virgl direct scanout presentation
+# VMM_DESC: Present virtio-vga-gl/Venus blob scanouts directly in the GTK window, skipping EGL readback
 # VMM_TICK: no
 # VMM_DEPS: gtk-reims
 

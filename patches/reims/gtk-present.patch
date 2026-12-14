@@ -1,7 +1,7 @@
 # VMM_PAGE: reims
-# VMM_FLAG: fifo-virtio
-# VMM_NAME: Reims Vulkan presentation
-# VMM_DESC: Present Reims scanouts in the QEMU GTK window through the shared Vulkan pipeline
+# VMM_FLAG: gtk-present
+# VMM_NAME: GTK Vulkan presenter
+# VMM_DESC: Shared Vulkan GTK and dma-buf presenter for Reims and external scanouts
 # VMM_TICK: no
 # VMM_DEPS: -
 # VMM_INSTALL: modules/gtk_present.rs:virtManager/details

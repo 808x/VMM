@@ -85,7 +85,7 @@ Host-global pieces (VFIO helper, sudoers, udev rule, AppArmor) are installed onc
 For unattended installs you can skip the menu by giving every component flag:
 
 ```sh
-./install.sh --qemu:bin=compile --qemu:patch=gtk-egl,gtk-spice,vmvga,vmvga-res \
+./install.sh --qemu:bin=compile --qemu:patch=gtk-egl,gtk-spice,vmvga \
              --virtmgr:bin=compile --virtmgr:patch=pci-menu,reparent,usb-menu \
              --ovmf:bin=compile --ovmf:patch=nomessage,nosplash \
              --tool=libvirt,xml,verify,desktop-item
@@ -130,7 +130,7 @@ The template pair (`share/examples/*.xml.in`) contains no guest-side addresses a
 
 ```sh
 ./install.sh --qemu:bin=compile|skip|link:/path/to/qemu-system-x86_64
-./install.sh --qemu:patch=gtk-egl,gtk-spice,vmvga,vmvga-res
+./install.sh --qemu:patch=gtk-egl,gtk-spice,vmvga
 ./install.sh --ovmf:bin=pull|compile|link|skip
 ./install.sh --ovmf:code=PATH --ovmf:vars=PATH
 ./install.sh --ovmf:patch=nomessage,nosplash
@@ -155,15 +155,14 @@ Patch names are the flag names from `--list-patches`. An empty `--*:patch=` mean
 | `gtk-egl` | yes | Re-blit on focus arrival and skip EGL swaps on hidden windows, so a reparented or unmapped GL console does not wedge. |
 | `gtk-spice` | yes | Exempt the SPICE display channel from the GL compatibility probe, keeping agent, USB and clipboard channels alive alongside a GL console. |
 | `vmvga` | yes | Merge the qemu-vmvga overlay: VMware SVGA 3D with host-side DXVK rendering and the vmport RPC extensions it needs. |
-| `vmvga-res` | yes | Host-driven guest resolution via `disp-width`/`disp-height`, topology registers and bounded `Resolution_Set` delivery. Depends on `vmvga`. |
 | `reims` | no | Reims virtual GPU; needs the vendored library and the QEMU virtio/fifo patches. |
 | `gtk-reims` | no | Draw Reims frames into the QEMU GTK widget without EGL readback. Depends on `reims`. |
-| `fifo-virtio` | no | Direct virtio-vga-gl blob scanout presentation. Depends on `gtk-reims`. |
-| `fifo-vmvga` | no | Host-side DXVK scanout readback and damage tracking for Windows vmvga guests. |
-| `usb-trackpad` | no | Precision Touchpad (PTP) or Apple trackpad with multi-touch, evdev input and a visible guest cursor. |
-| `macos-kbd` | no | Give `usb-kbd` a macOS profile: swap Ctrl/Cmd, fix PrintScreen/Delete. |
+| `gtk-virgl` | no | Direct virtio-vga-gl/Venus blob scanout presentation in the GTK window, skipping EGL readback. Depends on `gtk-reims`. |
+| `gtk-vmvga` | no | Host-driven guest resolution via `disp-width`/`disp-height`, topology registers and bounded `Resolution_Set` delivery, plus host-side DXVK scanout readback and damage tracking for Windows vmvga guests. |
+| `hid-trackpad` | no | Precision Touchpad (PTP) or Apple trackpad with multi-touch, evdev input and a visible guest cursor. |
+| `kbd-profiles` | no | Keyboard profiles for `usb-kbd`: the macOS profile swaps Ctrl/Cmd and fixes PrintScreen/Delete. |
 
-`fifo-vmvga` and `usb-trackpad` currently need the earlier `fifo-virtio` context even though their headers say no dependencies.
+`gtk-vmvga` and `hid-trackpad` currently need the earlier `gtk-virgl` context even though their headers say no dependencies.
 
 ### virt-manager patches
 
@@ -214,7 +213,7 @@ patches/<engine>/       patches plus patch-owned modules; metadata in headers
 share/artifacts/        vendored artifact recipes
 share/bin/              vmm-qemu, vmm-define, vmm-host-tools, vmm-relocate, vmm-vfio-ctl
 share/examples/         profile.conf.in and the three domain templates
-share/vendor/           dxvk-native tarball, embed shim source; reims tarball is built on demand
+share/vendor/           embed shim source; generated tarballs are built on demand
 share/firmware/         OVMF images and the Reims option ROM
 src/ build/             upstream checkouts and build caches (created on demand, gitignored)
 ```

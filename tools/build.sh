@@ -642,7 +642,7 @@ do_reims_vendored() {
     lock="${VMM_REIMS_LOCK:-$(conf_get reims lock)}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
     [ -n "$lock" ] || die "reims lock missing (use --update)"
-    patches="${VMM_REIMS_PATCHES:-fifo-virtio}"
+    patches="${VMM_REIMS_PATCHES:-gtk-present}"
     out="${VMM_REIMS_TARBALL:-$(artifact_out reims)}"
     url="${VMM_REIMS_URL:-$(conf_get reims url)}"
     [ -n "$url" ] || die "no reims URL (set VMM_REIMS_URL or edit upstreams.conf)"
@@ -670,7 +670,7 @@ artifact_build_reims() {
     out="${VMM_ARTIFACT_OUT:?VMM_ARTIFACT_OUT is not set}"
     url="${VMM_REIMS_URL:-$(conf_get reims url)}"
     [ -n "$url" ] || die "no reims URL (set VMM_REIMS_URL or edit upstreams.conf)"
-    patches="${VMM_REIMS_PATCHES:-fifo-virtio}"
+    patches="${VMM_REIMS_PATCHES:-gtk-present}"
     if [ ! -d "$src/.git" ]; then
         [ "${VMM_OFFLINE:-0}" = 1 ] && die "reims source missing at $src (offline)"
         note "clone reims $lock"
@@ -838,7 +838,7 @@ do_qemu() {
     for flag in "${resolved[@]}"; do
         case "$flag" in
             reims) reims=1 ;;
-            gtk-egl|gtk-spice|gtk-reims|vmvga|vmvga-res)
+            gtk-egl|gtk-spice|gtk-reims|vmvga)
                 need_virgl=1; need_dxvk=1 ;;
         esac
     done

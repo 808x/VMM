@@ -1,6 +1,6 @@
 # VMM_PAGE: qemu
-# VMM_FLAG: usb-trackpad
-# VMM_NAME: USB tablet trackpad (PTP/Apple)
+# VMM_FLAG: hid-trackpad
+# VMM_NAME: HID trackpad (PTP/Apple)
 # VMM_DESC: Precision Touchpad (PTP) or Apple trackpad with multi-touch, evdev input, and a visible guest cursor
 # VMM_TICK: no
 # VMM_DEPS: -
