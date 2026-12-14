@@ -1,6 +1,6 @@
 #!/bin/bash
 # VMM engine/build tool.  CLI: tools/build.sh --help.
-# Metadata/env notes: docs/CODE-NOTES.md.
+# Metadata lives in the VMM_* headers and artifact recipes.
 
 set -eu
 

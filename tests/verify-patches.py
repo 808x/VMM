@@ -2,7 +2,7 @@
 """Replay the QEMU patch stack onto a pristine tree and report conflicts.
 
 Usage:
-    tools/verify-patches.py TARBALL [--compare DIR] [--work DIR] [--keep]
+    tests/verify-patches.py TARBALL [--compare DIR] [--work DIR] [--keep]
 
 Applies patches/qemu/* in filename order (the .sh overlay runs in place),
 installs each patch's module tree (VMM_MODULES header, or the default

@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.svg" width="140" alt="VMM logo"></p>
 <h1 align="center">VMM</h1>
-<p align="center">A portable Virtual Machine Manager with hand-curated patches for usability (PCI/USB hotplug menus), 3D (VMware SVGA/DXVK on Windows, <code>virtio-vga-gl</code>/venus on CachyOS, SPICE + GTK together) and appearance (silent OVMF boot, a seamless X11/XWayland-reparented console).</p>
+<p align="center">A portable Virtual Machine Manager with hand-curated patches for usability (PCIe/USB hotplug menus), 3D (VMware SVGA/DXVK on Windows, <code>virtio-vga-gl</code>/venus on CachyOS, Reims on macOS), input (PTP and Apple trackpads over evdev) and appearance (silent OVMF boot, a seamless X11/XWayland-reparented console).</p>
 
 ---
 
@@ -26,6 +26,9 @@
     <td colspan="2"><img src="assets/screenshots/vm_cachyos.png" width="100%" alt="CachyOS desktop"><br><b>CachyOS</b> — virtio-vga-gl with venus/blob globals, dynamic hostmem and a GL console reparented into the detail window.</td>
   </tr>
   <tr>
+    <td colspan="2"><img src="assets/screenshots/vm_macos.png" width="100%" alt="macOS desktop with Mission Control Spaces bar"><br><b>macOS</b> — Reims virtual GPU with the USB Apple trackpad bridge; a trackpad gesture opens Mission Control's Spaces strip, and the Send Key menu maps macOS shortcuts.</td>
+  </tr>
+  <tr>
     <td colspan="2"><img src="assets/screenshots/vm_windows.png" width="100%" alt="Windows 11 desktop and Task Manager"><br><b>Windows 11</b> — VMware SVGA 3D with DXVK, host-driven resolution and SPICE channels kept for USB and the agent. Portabilized app collection from <a href="https://github.com/808x/portable-apps">808x/portable-apps</a> in context menu.</td>
   </tr>
 </table>
@@ -36,16 +39,13 @@
 
 VMM is not a disk image and not a distro. It is **source plus patches**: a set of pinned upstream checkouts, an additive patch series, and a small installer that assembles them into a relocatable prefix. Nothing personal is baked into the templates — disks, UUIDs and host paths are filled in locally.
 
-Maintainer map: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and
-[`docs/PATCH-STACK.md`](docs/PATCH-STACK.md).
-
 The supplied profiles are meant to be edited, not treated as appliances. They start with sane virtual hardware (virtio NIC, balloon, RNG, xHCI, virtio inputs) and no hardcoded guest PCI addresses, so libvirt assigns topology at define time.
 
 Everything runs against **session libvirt** (`qemu:///session`); no system-wide domain is created or modified.
 
 If you define the same domains under `qemu:///system`, QEMU runs as the user
 configured in `/etc/libvirt/qemu.conf`. Keep the profile's `RUNTIME_DIR` on
-that user's PipeWire runtime; the default now derives it from the prefix owner.
+that user's PipeWire runtime; the default derives it from the prefix owner.
 System libvirt also gives QEMU a private `/dev`, so the evdev touchpad is not
 available there; use session libvirt for gesture testing.
 
@@ -56,6 +56,7 @@ available there; use session libvirt for gesture testing.
 - **Session-only, no sudo to launch**: `launch.sh` re-execs as the invoking user when started under sudo, then synchronises the profile and starts virt-manager.
 - **Relocatable prefix**: move the tree and the launchers, library paths and firmware follow it.
 - **Reproducible inputs**: upstream URLs, minimum versions and exact locks live in `tools/upstreams.conf`; patch stamps are hashes of patch contents, so edits invalidate a build.
+- **Input bridge**: PTP or Apple trackpad over evdev with multi-touch gestures, plus generic USB tablets for Windows and CachyOS.
 
 ---
 
@@ -162,9 +163,7 @@ Patch names are the flag names from `--list-patches`. An empty `--*:patch=` mean
 | `usb-trackpad` | no | Precision Touchpad (PTP) or Apple trackpad with multi-touch, evdev input and a visible guest cursor. |
 | `macos-kbd` | no | Give `usb-kbd` a macOS profile: swap Ctrl/Cmd, fix PrintScreen/Delete. |
 
-`fifo-vmvga` and `usb-trackpad` currently need the earlier `fifo-virtio`
-context even though their headers say no dependencies. See
-[`docs/PATCH-STACK.md`](docs/PATCH-STACK.md) for the working chain.
+`fifo-vmvga` and `usb-trackpad` currently need the earlier `fifo-virtio` context even though their headers say no dependencies.
 
 ### virt-manager patches
 
@@ -204,19 +203,20 @@ context even though their headers say no dependencies. See
 Source tree:
 
 ```
+assets/                 logo and README screenshots
 install.sh              orchestration, flags, TUI
 tools/build.sh          engines, patch discovery/order, artifact staging
 tools/lib.sh            helpers shared by build and tool scripts
 tools/upstreams.conf    pinned URLs, floors and locks
 tools/host, tools/after host setup and post-install tools
+tests/                  patch-stack verifier and touchpad record/replay harness
 patches/<engine>/       patches plus patch-owned modules; metadata in headers
 share/artifacts/        vendored artifact recipes
 share/bin/              vmm-qemu, vmm-define, vmm-host-tools, vmm-relocate, vmm-vfio-ctl
 share/examples/         profile.conf.in and the three domain templates
-share/vendor/           prebuilt dxvk/reims tarballs, embed shim source
+share/vendor/           dxvk-native tarball, embed shim source; reims tarball is built on demand
 share/firmware/         OVMF images and the Reims option ROM
-docs/                   architecture, patch stack, code notes, deep dives
-src/ build/ state/      caches and logs (not shipped; clean-sources removes them)
+src/ build/             upstream checkouts and build caches (created on demand, gitignored)
 ```
 
 Installed prefix:
@@ -238,7 +238,7 @@ prefix/
 
 ## Requirements
 
-Linux with KVM, libvirt (session daemon), Python 3 + PyGObject, GTK3, spice-gtk, X11 or XWayland and a Vulkan ICD. Building additionally needs meson, ninja, a C/C++ compiler, pkg-config and the GTK/SPICE/virgl development headers. `--tool=deps` covers Debian and Fedora families; without it the installer reports what is missing.
+Linux with KVM, libvirt (session daemon), Python 3 + PyGObject, GTK3, spice-gtk, X11 or XWayland and a Vulkan ICD. Building additionally needs meson, ninja, a C/C++ compiler, pkg-config and the GTK/SPICE/virgl development headers. The optional `reims` patch builds its Rust GPU library from source, which needs `cargo`/Rust and network access on the first build; point `VMM_REIMS_TARBALL` at a prebuilt tarball to skip that step. `--tool=deps` covers Debian and Fedora families; without it the installer reports what is missing.
 
 ## Reproducibility
 
@@ -247,17 +247,11 @@ Linux with KVM, libvirt (session daemon), Python 3 + PyGObject, GTK3, spice-gtk,
 - `NNNN-name` files are read in `LC_ALL=C` order; that order is execution order.
 - The patched-tree stamp is an md5 of patch contents, not of flag names, so editing a patch invalidates it.
 
----
+## Notes and limitations
 
-## Maintainer docs
-
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — layers, install/runtime
-  flows, invariants and where to change what.
-- [`docs/PATCH-STACK.md`](docs/PATCH-STACK.md) — patch order, dependencies
-  and the QEMU reims/fifo chain.
-- [`docs/CODE-NOTES.md`](docs/CODE-NOTES.md) — rationale moved out of source.
-- [`docs/DEBUG.md`](docs/DEBUG.md), [`docs/TRACKPAD*.md`](docs/TRACKPAD.md) —
-  subsystem deep dives.
+- Windows guest audio uses emulated Intel HDA and can crackle under heavy host CPU load; passing through a USB audio device is the reliable workaround.
+- Trackpad gestures require session libvirt (`qemu:///session`); system-mode libvirt hides `/dev/input`.
+- No Apple firmware, kernel extension, shared cache, ROM or macOS image is included; you supply your own install media.
 
 ## License
 
@@ -270,6 +264,7 @@ VMM is free software under the [GNU GPL v2 or later](LICENSE). Third-party compo
 - **[qemus/qemu-vmvga](https://github.com/qemus/qemu-vmvga)** — the VMware SVGA 3D overlay and vmport extensions.
 - **[doitsujin/dxvk](https://github.com/doitsujin/dxvk)** — zlib/libpng license. The dxvk-native libraries used by the vmvga D3D path (lock in `tools/upstreams.conf`).
 - **[virgl/virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer)** — MIT. Venus/virgl support for the CachyOS GL console.
+- **[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)** — Reims virtual GPU and option ROM sources.
 - **EDK II / OVMF** — BSD-2-Clause-Patent. Firmware images and the silent-boot patches.
 
 The Windows screenshot also shows [808x/portable-apps](https://github.com/808x/portable-apps), a separate project for self-contained app packages and sandbox integration.

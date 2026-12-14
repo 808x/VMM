@@ -19,7 +19,7 @@ _DESC_TAIL = re.compile(
 _CACHE_ATTR = "_vmm_usb_device_cache"
 
 class _UsbDeviceCache:
-    """Signal-fed device list; see docs/CODE-NOTES.md (USB cache)."""
+    """Signal-fed device list for the USB hotplug submenu."""
 
     def __init__(self, manager):
         # No back-reference: virt-manager disables the cyclic GC, so a

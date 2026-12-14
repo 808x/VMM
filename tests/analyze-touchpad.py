@@ -5,7 +5,7 @@ The log format is:
     <seconds> <type> <code> <value>
 
 Outputs one line per touch segment and optionally writes each segment back out
-in the same replay format, so tools/replay-touchpad can feed it to the guest.
+in the same replay format, so tests/replay-touchpad can feed it to the guest.
 """
 
 import argparse

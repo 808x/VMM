@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Record raw evdev events from the host touchpad in replay-touchpad format.
 
-The output is the simple text form consumed by tools/replay-touchpad.c:
+The output is the simple text form consumed by tests/replay-touchpad.c:
 
     <seconds-since-start> <type> <code> <value>
 
