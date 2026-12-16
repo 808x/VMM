@@ -134,7 +134,7 @@ declare -A ENGINE_LINK_VAR2=([ovmf]=ovmf_vars)
 ver_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }
 
 ENGINES=()
-declare -A U_KIND=() U_NAME=() U_DESC=() U_DEPS=() U_PATH=() U_SUDO=() U_TICK=() U_ON=()
+declare -A U_KIND=() U_NAME=() U_DESC=() U_SECTION=() U_DEPS=() U_PATH=() U_SUDO=() U_TICK=() U_ON=()
 declare -A U_VAR=() U_PHASE=() U_ARGS=()
 declare -A PAGE_UNITS=() PAGE_KIND=()
 PAGE_ORDER=()
@@ -184,11 +184,11 @@ default_groups() {
 
 list_patches() {
     local engine f deps
-    printf '%-14s %-12s %-10s %-9s %-6s %s\n' ENGINE FLAG DEPENDS TICK NAME DESCRIPTION
+    printf '%-14s %-12s %-16s %-9s %-6s %s\n' ENGINE FLAG DEPENDS TICK NAME DESCRIPTION
     for engine in "${ENGINES[@]}"; do
         for f in $(patch_flags "$engine"); do
             deps=$(unit_field "$engine" "$f" deps)
-            printf '%-14s %-12s %-10s %-9s %-6s %s\n' "$engine" "$f" \
+            printf '%-14s %-12s %-16s %-9s %-6s %s\n' "$engine" "$f" \
                 "${deps:--}" "$(unit_field "$engine" "$f" tick)" \
                 "$(unit_field "$engine" "$f" name)" "$(unit_field "$engine" "$f" desc)"
         done
@@ -196,22 +196,31 @@ list_patches() {
 }
 
 validate_selection() {
-    local engine="$1" sel="$2" g d deps
-    for g in $(printf '%s' "$sel" | tr ',' ' '); do
+    local engine="$1" sel="$2" g d deps seen=" " out="" todo
+    RESOLVED_SELECTION=""
+    todo=$(printf '%s' "$sel" | tr ',' ' ')
+    while [ -n "$todo" ]; do
+        g=${todo%% *}
+        if [ "$g" = "$todo" ]; then todo=""; else todo=${todo#* }; fi
         [ -n "$g" ] || continue
+        case " $seen " in *" $g "*) continue ;; esac
         case " $(patch_flags "$engine" | tr '\n' ' ') " in
             *" $g "*) ;;
             *) die "unknown $engine flag '$g' (see --list-patches)" ;;
         esac
+        seen="$seen$g "
+        out="${out:+$out,}$g"
         deps=$(unit_field "$engine" "$g" deps)
         for d in $(printf '%s' "$deps" | tr ',' ' '); do
             [ -n "$d" ] || continue
-            case " $(printf '%s' "$sel" | tr ',' ' ') " in
-                *" $d "*) ;;
-                *) die "$engine/$g requires $engine/$d" ;;
+            case "$d" in
+                *:*)
+                    [ "${d%%:*}" = "$engine" ] && todo="$todo ${d#*:}" ;;
+                *) todo="$todo $d" ;;
             esac
         done
     done
+    RESOLVED_SELECTION="$out"
 }
 
 map_group() {
@@ -235,15 +244,16 @@ assign_groups() {
 }
 
 record_load() {
-    local kind="" page="" flag="" name="" desc="" deps="" path="" tick="" post="" sudo=""
+    local kind="" page="" flag="" name="" desc="" section="" deps="" path="" tick="" post="" sudo=""
     PAGE_ORDER=(); PAGE_UNITS=(); PAGE_KIND=()
-    U_KIND=(); U_NAME=(); U_DESC=(); U_DEPS=(); U_PATH=(); U_SUDO=(); U_TICK=(); U_ON=()
+    U_KIND=(); U_NAME=(); U_DESC=(); U_SECTION=(); U_DEPS=(); U_PATH=(); U_SUDO=(); U_TICK=(); U_ON=()
     U_VAR=(); U_PHASE=(); U_ARGS=()
-    while IFS='|' read -r kind page flag name desc deps path tick post sudo; do
+    while IFS='|' read -r kind page flag name desc section deps path tick post sudo; do
         [ -n "$flag" ] || continue
         U_KIND["$page|$flag"]=$kind
         U_NAME["$page|$flag"]=$name
         U_DESC["$page|$flag"]=$desc
+        U_SECTION["$page|$flag"]=$section
         U_DEPS["$page|$flag"]=$deps
         U_PATH["$page|$flag"]=$path
         U_SUDO["$page|$flag"]=$sudo
@@ -565,9 +575,18 @@ finalize_modes() {
     [ "$ovmf_bin" != compile ] && [ "$ovmf_groups_given" = 0 ] &&
         ovmf_groups=""
 
-    [ -n "$qemu_groups" ] && validate_selection qemu "$qemu_groups"
-    [ -n "$vm_groups" ] && validate_selection virt-manager "$vm_groups"
-    [ -n "$ovmf_groups" ] && validate_selection ovmf "$ovmf_groups"
+    [ -n "$qemu_groups" ] && {
+        validate_selection qemu "$qemu_groups"
+        qemu_groups=$RESOLVED_SELECTION
+    }
+    [ -n "$vm_groups" ] && {
+        validate_selection virt-manager "$vm_groups"
+        vm_groups=$RESOLVED_SELECTION
+    }
+    [ -n "$ovmf_groups" ] && {
+        validate_selection ovmf "$ovmf_groups"
+        ovmf_groups=$RESOLVED_SELECTION
+    }
 
     enable_qemu=""
     [ "$qemu_bin" = compile ] && enable_qemu="$qemu_groups"
@@ -615,6 +634,8 @@ finalize_modes
 vm_lock=$(conf_get virt-manager lock)
 qemu_lock=$(conf_get qemu lock)
 qemu_file=$(conf_get qemu lock_file)
+edk2_url=$(conf_get qemu edk2_url)
+edk2_lock=$(conf_get qemu edk2_lock)
 vmvga_lock=$(conf_get vmvga lock)
 virgl_lock=$(conf_get virglrenderer lock)
 dxvk_lock=$(conf_get dxvk-native lock)
@@ -684,6 +705,7 @@ menu_mode=normal          # normal | link | sudo
 menu_raw=0
 menu_stty=""
 MENU_COLS=100
+MENU_SECTION_ORDER=(macOS Windows Linux Common)
 MENU_KEY=""
 MENU_LETTERS="ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 declare -A MENU_ACTION=()
@@ -775,6 +797,12 @@ menu_subsection() {
     fi
 }
 
+menu_patch_section() {
+    local label="$1" first="${2:-0}"
+    [ "$first" = 1 ] || printf '\n'
+    printf '       %s%s%s%s\n' "$c_bold" "$c_primary" "$label" "$c_reset"
+}
+
 menu_row() {
     local key="$1" label="$2" value="$3" mark="$4" sel="$5" pending="${6:-0}"
     local keycol labelcol valuecol markcol right avail lab pad
@@ -820,9 +848,10 @@ menu_folded() {
 }
 
 menu_note() {
-    local sel="${1:-0}" colour
+    local sel="${1:-0}" colour width=$((MENU_COLS - 9))
     if [ "$sel" = 1 ]; then colour="$c_success"; else colour="$c_muted"; fi
-    menu_folded '         ' '         ' "$((MENU_COLS - 9))" "$colour" "$2"
+    [ "$width" -gt 64 ] && width=64
+    menu_folded '         ' '         ' "$width" "$colour" "$2"
 }
 
 menu_path_ok() { [ -n "$1" ] && [ -e "$1" ]; }
@@ -860,21 +889,45 @@ menu_build_blocked() {
     [ "$(menu_deps_missing)" -gt 0 ]
 }
 
+menu_patch_needs() {
+    local engine="$1" flag="$2" target="$3" d
+    [ "$flag" = "$target" ] && return 0
+    for d in $(printf '%s' "$(unit_field "$engine" "$flag" deps)" | tr ',' ' '); do
+        [ -n "$d" ] || continue
+        case "$d" in
+            *:*) [ "${d%%:*}" = "$engine" ] || continue; d=${d#*:} ;;
+        esac
+        menu_patch_needs "$engine" "$d" "$target" && return 0
+    done
+    return 1
+}
+
+menu_patch_closure() {
+    local engine="$1" flag="$2" dep
+    case ",$PATCH_CLOSURE," in *",$flag,"*) return ;; esac
+    PATCH_CLOSURE="${PATCH_CLOSURE:+$PATCH_CLOSURE,}$flag"
+    for dep in $(printf '%s' "$(unit_field "$engine" "$flag" deps)" | tr ',' ' '); do
+        [ -n "$dep" ] || continue
+        case "$dep" in
+            *:*) [ "${dep%%:*}" = "$engine" ] || continue; dep=${dep#*:} ;;
+        esac
+        menu_patch_closure "$engine" "$dep"
+    done
+}
+
 menu_toggle_patch_group() {
     local engine="$1" flag="$2" f new=""
     if [ "$(u_on "$engine" "$flag")" = 1 ]; then
         for f in $(patch_flags "$engine"); do
             [ "$(u_on "$engine" "$f")" = 1 ] || continue
-            [ "$f" = "$flag" ] && continue
-            menu_list_has "$(unit_field "$engine" "$f" deps)" "$flag" ||
+            menu_patch_needs "$engine" "$f" "$flag" ||
                 new="${new:+$new,}$f"
         done
     else
+        PATCH_CLOSURE=""
+        menu_patch_closure "$engine" "$flag"
         new=$(menu_units get "$engine" patch)
-        for f in $flag $(printf '%s' "$(unit_field "$engine" "$flag" deps)" | tr ',' ' '); do
-            [ -n "$f" ] || continue
-            case ",$new," in *",$f,"*) ;; *) new="${new:+$new,}$f" ;; esac
-        done
+        new="${new:+$new,}$PATCH_CLOSURE"
     fi
     menu_units set "$engine" patch "$(menu_dedupe "$new")"
 }
@@ -955,8 +1008,45 @@ menu_keys() {
     printf '%s\n' "$c_reset"
 }
 
+menu_order_units() {
+    local page="$1" f sec any=0 out="" s sections=""
+    for f in ${PAGE_UNITS[$page]:-}; do
+        [ "$(u_kind "$page" "$f")" = patch ] || continue
+        [ -n "${U_SECTION["$page|$f"]:-}" ] && any=1
+    done
+    if [ "$any" = 0 ]; then
+        printf '%s' "${PAGE_UNITS[$page]:-}"
+        return 0
+    fi
+    for f in ${PAGE_UNITS[$page]:-}; do
+        [ "$(u_kind "$page" "$f")" = patch ] && continue
+        out="${out:+$out }$f"
+    done
+    for s in "${MENU_SECTION_ORDER[@]}"; do
+        for f in ${PAGE_UNITS[$page]:-}; do
+            [ "$(u_kind "$page" "$f")" = patch ] || continue
+            [ "${U_SECTION["$page|$f"]:-Common}" = "$s" ] || continue
+            case " $sections " in *" $s "*) ;; *) sections="${sections:+$sections }$s" ;; esac
+        done
+    done
+    for f in ${PAGE_UNITS[$page]:-}; do
+        [ "$(u_kind "$page" "$f")" = patch ] || continue
+        sec="${U_SECTION["$page|$f"]:-Common}"
+        case " ${MENU_SECTION_ORDER[*]} " in *" $sec "*) continue ;; esac
+        case " $sections " in *" $sec "*) ;; *) sections="${sections:+$sections }$sec" ;; esac
+    done
+    for s in $sections; do
+        for f in ${PAGE_UNITS[$page]:-}; do
+            [ "$(u_kind "$page" "$f")" = patch ] || continue
+            [ "${U_SECTION["$page|$f"]:-Common}" = "$s" ] || continue
+            out="${out:+$out }$f"
+        done
+    done
+    printf '%s' "$out"
+}
+
 menu_render_page() {
-    local page eng cli title idx=0 letter kind last="" sel pend bin
+    local page eng cli title idx=0 letter kind last="" sec last_sec="" has_sections=0 sel pend bin f
     eng=$(menu_page_info engine)
     if [ -n "$eng" ]; then page=$eng
     else page=$(menu_page_info key); fi
@@ -972,6 +1062,12 @@ menu_render_page() {
     MENU_ACTION=()
     [ -n "$eng" ] && menu_subsection "Binaries" "--$cli:bin"
     for f in ${PAGE_UNITS[$page]:-}; do
+        if [ "$(u_kind "$page" "$f")" = patch ] && [ -n "${U_SECTION["$page|$f"]:-}" ]; then
+            has_sections=1
+            break
+        fi
+    done
+    for f in $(menu_order_units "$page"); do
         kind=$(u_kind "$page" "$f")
         case "$kind" in
             bin)
@@ -990,6 +1086,17 @@ menu_render_page() {
                         "Patches ($(menu_units count_on "$eng" patch)/$(menu_units count "$eng" patch))" \
                         "--$cli:patch"
                     last=patch
+                fi
+                if [ "$has_sections" = 1 ]; then
+                    sec="${U_SECTION["$page|$f"]:-Common}"
+                    if [ "$sec" != "$last_sec" ]; then
+                        if [ -z "$last_sec" ]; then
+                            menu_patch_section "$sec" 1
+                        else
+                            menu_patch_section "$sec"
+                        fi
+                        last_sec="$sec"
+                    fi
                 fi
                 letter="${MENU_LETTERS:$idx:1}"; idx=$((idx + 1))
                 MENU_ACTION["${letter,,}"]="$page|$f|patch"
@@ -1579,6 +1686,37 @@ fetch_virgl() {
     fi
 }
 
+# GitHub's QEMU archive omits submodules, so OVMF compilation falls back to a
+# pinned edk2 snapshot fetched directly, including its build submodules.
+fetch_edk2() {
+    local shipped="$SRC/qemu-$qemu_lock/roms/edk2"
+    local dir="$SRC/edk2-${edk2_lock:0:12}"
+    local ref="$qemu_lock+edk2"
+    edk2_src=""
+    if [ -f "$shipped/OvmfPkg/OvmfPkgX64.dsc" ]; then
+        edk2_src="$shipped"
+        return 0
+    fi
+    [ -n "$edk2_url" ] && [ -n "$edk2_lock" ] ||
+        die "edk2 source missing from QEMU tarball and qemu.edk2_url/edk2_lock not set"
+    if ! source_ok "$dir" "$ref" || [ ! -f "$dir/OvmfPkg/OvmfPkgX64.dsc" ]; then
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        note "fetch edk2 ${edk2_lock:0:12}"
+        git init -q "$dir" || die "edk2 init failed"
+        git -C "$dir" remote add origin "$edk2_url" ||
+            die "edk2 remote failed"
+        git -C "$dir" fetch -q --depth 1 origin "$edk2_lock" ||
+            die "edk2 fetch failed: $edk2_url $edk2_lock"
+        git -C "$dir" checkout -q FETCH_HEAD || die "edk2 checkout failed"
+        note "fetch edk2 submodules"
+        git -C "$dir" submodule update --init --depth 1 --quiet ||
+            die "edk2 submodule update failed"
+        mark_source "$dir" "$ref"
+    fi
+    edk2_src="$dir"
+}
+
 build_component() {
     local eng="$1" groups label log rc=0
     case "$eng" in
@@ -1597,8 +1735,9 @@ build_component() {
         virt-manager) groups=$vm_groups; label="virt-manager" ;;
         ovmf)
             section "firmware"
-            [ -d "$SRC/qemu-$qemu_lock/roms/edk2/OvmfPkg" ] ||
-                die "edk2 snapshot missing from the QEMU tarball"
+            local edk2_dir="${edk2_src:-$SRC/qemu-$qemu_lock/roms/edk2}"
+            [ -f "$edk2_dir/OvmfPkg/OvmfPkgX64.dsc" ] ||
+                die "edk2 source missing: $edk2_dir"
             groups=$ovmf_groups; label="OVMF" ;;
         *) die "unknown build component '$eng'" ;;
     esac
@@ -1611,6 +1750,8 @@ build_component() {
             VMM_PREFIX="$prefix" VMM_JOBS="$jobs" \
             VMM_DXVK_TARBALL="${VMM_DXVK_TARBALL:-}" \
             VMM_REIMS_TARBALL="${VMM_REIMS_TARBALL:-}" \
+            VMM_GTK_PRESENT_TARBALL="${VMM_GTK_PRESENT_TARBALL:-}" \
+            VMM_EDK2_SRC="${edk2_src:-}" \
             "$DIR/tools/build.sh" build "$eng" --patch="$groups" >"$log" 2>&1
         rc=$?
         printf '%s\n' "$rc" > "$status"
@@ -1787,6 +1928,7 @@ if [ "$qemu_bin" = compile ] || [ "$ovmf_mode" = build ]; then
 fi
 
 if [ "$ovmf_mode" = build ]; then
+    fetch_edk2
     build_component ovmf
 fi
 

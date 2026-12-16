@@ -2,6 +2,7 @@
 # VMM_FLAG: reims
 # VMM_NAME: Reims virtual GPU (PCI)
 # VMM_DESC: Vulkan-backed virtual GPU for accelerated macOS guests
+# VMM_SECTION: macOS
 # VMM_TICK: no
 # VMM_DEPS: -
 # VMM_MODULES: patches/reims/modules

@@ -1,26 +1,21 @@
 # VMM_PAGE: qemu
-# VMM_FLAG: kbd-profiles
-# VMM_NAME: Keyboard profiles
-# VMM_DESC: Keyboard profiles for usb-kbd (macOS swaps Ctrl/Cmd and fixes PrintScreen/Delete)
+# VMM_FLAG: usb-kbdremap
+# VMM_NAME: USB keyboard remapping
+# VMM_DESC: Keyboard remap profiles for usb-kbd (macOS swaps Ctrl/Cmd and fixes PrintScreen/Delete)
+# VMM_SECTION: Common
 # VMM_TICK: no
 # VMM_DEPS: -
 # VMM_MODULES: patches/qemu/modules
 
 diff --git a/hw/input/hid.c b/hw/input/hid.c
-index e66b458..b94dacd 100644
+index 0f28827..eaedbd9 100644
 --- a/hw/input/hid.c
 +++ b/hw/input/hid.c
-@@ -24,6 +24,7 @@
-  */
- 
+@@ -26,2 +26,3 @@
  #include "qemu/osdep.h"
 +#include "hw/input/hid-kbd-profile.h"
  #include "ui/console.h"
- #include "ui/input.h"
- #include "qemu/timer.h"
-@@ -225,6 +226,22 @@ static void hid_pointer_sync(DeviceState *dev)
-     }
- }
+@@ -223,2 +224,18 @@ static void hid_pointer_sync(DeviceState *dev)
  
 +void hid_keyboard_queue_key(HIDState *hs, unsigned int lnx, bool down)
 +{
@@ -39,11 +34,7 @@ index e66b458..b94dacd 100644
 +}
 +
  static void hid_keyboard_event(DeviceState *dev, QemuConsole *src,
-                                QemuInputEvent *evt)
- {
-@@ -232,6 +249,12 @@ static void hid_keyboard_event(DeviceState *dev, QemuConsole *src,
-     int scancodes[3], i, count;
-     int slot;
+@@ -230,2 +247,8 @@ static void hid_keyboard_event(DeviceState *dev, QemuConsole *src,
  
 +    if (hs->kbd_profile &&
 +        hid_kbd_profile_event(hs, evt->key.key, evt->key.down)) {
@@ -52,41 +43,27 @@ index e66b458..b94dacd 100644
 +    }
 +
      count = qemu_input_linux_to_scancode(evt->key.key, evt->key.down,
-                                          scancodes);
-     if (hs->n + count > QUEUE_LENGTH) {
 diff --git a/hw/input/meson.build b/hw/input/meson.build
-index 89fc110..7b66aa0 100644
+index 90a2149..c197dae 100644
 --- a/hw/input/meson.build
 +++ b/hw/input/meson.build
-@@ -10,3 +10,5 @@ system_ss.add(when: 'CONFIG_VIRTIO_INPUT', if_true: files('virtio-input-hid.c'))
- system_ss.add(when: 'CONFIG_VIRTIO_INPUT_HOST', if_true: files('virtio-input-host.c'))
- 
+@@ -12 +12,3 @@ system_ss.add(when: 'CONFIG_VIRTIO_INPUT_HOST', if_true: files('virtio-input-hos
  system_ss.add(when: 'CONFIG_LASIPS2', if_true: files('lasips2.c'))
 +
 +system_ss.add(files('hid-kbd-profile.c'))
 diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
-index 0131fc9..82b8f70 100644
+index f363449..443afee 100644
 --- a/hw/usb/dev-hid.c
 +++ b/hw/usb/dev-hid.c
-@@ -24,6 +24,7 @@
-  */
- 
+@@ -26,2 +26,3 @@
  #include "qemu/osdep.h"
 +#include "hw/input/hid-kbd-profile.h"
  #include "ui/console.h"
- #include "hw/usb/usb.h"
- #include "migration/vmstate.h"
-@@ -42,6 +43,7 @@ struct USBHIDState {
-     USBDevice dev;
-     USBEndpoint *intr;
+@@ -42,2 +43,3 @@ struct USBHIDState {
      HIDState hid;
 +    char *profile;
      uint32_t usb_version;
-     char *display;
-     uint32_t head;
-@@ -874,7 +876,33 @@ static void usb_mouse_realize(USBDevice *dev, Error **errp)
- 
- static void usb_keyboard_realize(USBDevice *dev, Error **errp)
+@@ -740,3 +742,29 @@ static void usb_keyboard_realize(USBDevice *dev, Error **errp)
  {
 +    USBHIDState *us = USB_HID(dev);
 +
@@ -116,46 +93,28 @@ index 0131fc9..82b8f70 100644
 +    us->hid.kbd_profile = NULL;
 +    usb_hid_unrealize(dev);
  }
- 
- static int usb_ptr_post_load(void *opaque, int version_id)
-@@ -1005,6 +1033,7 @@ static const TypeInfo usb_mouse_info = {
- static const Property usb_keyboard_properties[] = {
-         DEFINE_PROP_UINT32("usb_version", USBHIDState, usb_version, 2),
+@@ -846,2 +874,3 @@ static const Property usb_keyboard_properties[] = {
          DEFINE_PROP_STRING("display", USBHIDState, display),
 +        DEFINE_PROP_STRING("profile", USBHIDState, profile),
  };
- 
- static void usb_keyboard_class_initfn(ObjectClass *klass, const void *data)
-@@ -1013,6 +1042,8 @@ static void usb_keyboard_class_initfn(ObjectClass *klass, const void *data)
-     USBDeviceClass *uc = USB_DEVICE_CLASS(klass);
- 
+@@ -854,2 +883,4 @@ static void usb_keyboard_class_initfn(ObjectClass *klass, const void *data)
      uc->realize        = usb_keyboard_realize;
 +    uc->handle_reset   = usb_keyboard_handle_reset;
 +    uc->unrealize      = usb_keyboard_unrealize;
      uc->product_desc   = "QEMU USB Keyboard";
-     dc->vmsd = &vmstate_usb_kbd;
-     device_class_set_props(dc, usb_keyboard_properties);
 diff --git a/include/hw/input/hid.h b/include/hw/input/hid.h
-index fdd80bb..cce6054 100644
+index 6a9d7bf..8ed5245 100644
 --- a/include/hw/input/hid.h
 +++ b/include/hw/input/hid.h
-@@ -20,6 +20,7 @@ typedef struct HIDPointerEvent {
- #define QUEUE_INCR(v)   ((v)++, (v) &= QUEUE_MASK)
- 
+@@ -19,2 +19,3 @@ typedef struct HIDPointerEvent {
  typedef struct HIDState HIDState;
 +typedef struct HIDKbdProfile HIDKbdProfile;
  typedef void (*HIDEventFunc)(HIDState *s);
- 
- typedef struct HIDMouseState {
-@@ -50,9 +51,11 @@ struct HIDState {
-     QEMUTimer *idle_timer;
-     HIDEventFunc event;
+@@ -48,2 +49,3 @@ struct HIDState {
      QemuInputHandlerState *s;
 +    HIDKbdProfile *kbd_profile;
  };
- 
+@@ -51,2 +53,3 @@ struct HIDState {
  void hid_init(HIDState *hs, int kind, HIDEventFunc event);
 +void hid_keyboard_queue_key(HIDState *hs, unsigned int lnx, bool down);
  void hid_reset(HIDState *hs);
- void hid_free(HIDState *hs);
- 

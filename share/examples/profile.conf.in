@@ -113,10 +113,8 @@ CURRENTMEM_VM1=$(( MAXIMUM_MEM * CURRENT_RATIO / 100 ))
 CURRENTMEM_VM2=$(( MAXIMUM_MEM * CURRENT_RATIO / 100 ))
 [ "$CURRENTMEM_VM2" -lt "$FLOOR" ] && CURRENTMEM_VM2=$FLOOR
 
-# Mirror the host's CPU layout: all logical CPUs, one socket, host
-# cores/threads, so guest scheduling matches native as closely as possible.
+# Fixed guest topology for every VM: 1 socket, 8 cores, 1 thread (8 vCPU).
 # Venus hostmem follows host RAM: 1/16 of it, 512 MiB floor, 2 GiB ceiling.
-# Fixed guest topology: 1 socket, 8 cores, 1 thread (8 vCPU).
 VCPUS_SHARED=8
 VMM_THREADS=1
 VMM_CORES=8

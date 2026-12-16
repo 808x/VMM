@@ -69,21 +69,21 @@ artifact_rom() {
 }
 
 # The record shared by patches, tools and build modes:
-#   KIND|PAGE|FLAG|NAME|DESC|DEPS|PATH|TICK|POST|SUDO
+#   KIND|PAGE|FLAG|NAME|DESC|SECTION|DEPS|PATH|TICK|POST|SUDO
 # Strings first, booleans last, SUDO last so every row ends in a fixed word.
 # KIND and PATH are derived; the rest come from the leading header block.
 
 unit_emit() {
     local kind="$1" page="$2" flag="$3" name="$4" desc="$5"
-    local deps="$6" path="$7" tick="$8" post="$9" sudo="${10}"
+    local section="$6" deps="$7" path="$8" tick="$9" post="${10}" sudo="${11}"
     local f
-    for f in "$kind" "$page" "$flag" "$name" "$desc" "$deps" "$path" \
-             "$tick" "$post" "$sudo"; do
+    for f in "$kind" "$page" "$flag" "$name" "$desc" "$section" "$deps" \
+             "$path" "$tick" "$post" "$sudo"; do
         case "$f" in *"|"*) die "record field contains '|': $f" ;; esac
     done
-    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
-        "$kind" "$page" "$flag" "$name" "$desc" "$deps" "$path" \
-        "$tick" "$post" "$sudo"
+    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+        "$kind" "$page" "$flag" "$name" "$desc" "$section" "$deps" \
+        "$path" "$tick" "$post" "$sudo"
 }
 
 unit_bool() {
@@ -97,7 +97,7 @@ unit_bool() {
 # Emit one page of file-backed units.  ROOT is patches/ or tools/.
 unit_scan_page() {
     local kind="$1" page="$2" root="$3"
-    local dir="$root/$page" f flag name desc hpage deps tick post sudo rel
+    local dir="$root/$page" f flag name desc section hpage deps tick post sudo rel
     local -A seen=()
     [ -n "$page" ] || die "unit_scan_page: empty page"
     [ -d "$dir" ] || return 0
@@ -107,6 +107,7 @@ unit_scan_page() {
         desc=$(header_field "$f" VMM_DESC)
         # A file missing the mandatory fields is skipped, not fatal.
         [ -n "$flag" ] && [ -n "$name" ] && [ -n "$desc" ] || continue
+        section=$(header_field "$f" VMM_SECTION)
         hpage=$(header_field "$f" VMM_PAGE)
         rel="${f#"$ROOT"/}"
         [ -n "$hpage" ] || die "$rel: VMM_PAGE is required"
@@ -125,7 +126,7 @@ unit_scan_page() {
             post=$(unit_bool yes "$(header_field "$f" VMM_POST)" "$rel")
             sudo=$(unit_bool no "$(header_field "$f" VMM_SUDO)" "$rel")
         fi
-        unit_emit "$kind" "$page" "$flag" "$name" "$desc" \
+        unit_emit "$kind" "$page" "$flag" "$name" "$desc" "$section" \
             "$deps" "$rel" "$tick" "$post" "$sudo"
     done < <(find "$dir" -maxdepth 1 -type f \
         \( -name '*.patch' -o -name '*.sh' \) -print | LC_ALL=C sort)
@@ -178,7 +179,7 @@ bin_scan() {
     [ -n "$page" ] || die "bin_scan: empty page"
     while IFS='|' read -r flag name desc pathkind; do
         [ -n "$flag" ] || continue
-        unit_emit bin "$page" "$flag" "$name" "$desc" "" \
+        unit_emit bin "$page" "$flag" "$name" "$desc" "" "" \
             "$(bin_inputs "$page" "$pathkind")" no no no
     done < <(list_builds "$page")
 }
@@ -200,12 +201,12 @@ unit_list() {
 # flags to page:flag without changing what --list-patches prints.
 unit_row() {
     local kind="$1" page="$2" want="$3" field="$4"
-    local out k pg flag name desc deps path tick post sudo
+    local out k pg flag name desc section deps path tick post sudo
     local oldifs d
     [ "$kind" = patch ] || return 0
     out=$(unit_scan_page patch "$page" "$PATCH_ROOT") || exit 1
     [ -n "$out" ] || return 0
-    while IFS='|' read -r k pg flag name desc deps path tick post sudo; do
+    while IFS='|' read -r k pg flag name desc section deps path tick post sudo; do
         [ "$pg" = "$page" ] && [ "$flag" = "$want" ] || continue
         case "$field" in
             deps_abs)
@@ -219,7 +220,7 @@ unit_row() {
                 done
                 IFS="$oldifs"
                 ;;
-            kind|page|flag|name|desc|deps|path|tick|post|sudo)
+            kind|page|flag|name|desc|section|deps|path|tick|post|sudo)
                 printf '%s\n' "${!field}" ;;
             *) die "unknown record field '$field'" ;;
         esac
@@ -257,8 +258,9 @@ patch_expand() {
         [ -n "$dep" ] || continue
         case "$dep" in
             *:*)
-                [ "${dep%%:*}" = "$eng" ] &&
-                    patch_expand "$eng" "${dep#*:}" ;;
+                if [ "${dep%%:*}" = "$eng" ]; then
+                    patch_expand "$eng" "${dep#*:}"
+                fi ;;
             *) patch_expand "$eng" "$dep" ;;
         esac
     done < <(unit_row patch "$eng" "$g" deps_abs)
@@ -642,7 +644,7 @@ do_reims_vendored() {
     lock="${VMM_REIMS_LOCK:-$(conf_get reims lock)}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
     [ -n "$lock" ] || die "reims lock missing (use --update)"
-    patches="${VMM_REIMS_PATCHES:-gtk-present}"
+    patches="${VMM_REIMS_PATCHES:-reims-gtk}"
     out="${VMM_REIMS_TARBALL:-$(artifact_out reims)}"
     url="${VMM_REIMS_URL:-$(conf_get reims url)}"
     [ -n "$url" ] || die "no reims URL (set VMM_REIMS_URL or edit upstreams.conf)"
@@ -670,7 +672,7 @@ artifact_build_reims() {
     out="${VMM_ARTIFACT_OUT:?VMM_ARTIFACT_OUT is not set}"
     url="${VMM_REIMS_URL:-$(conf_get reims url)}"
     [ -n "$url" ] || die "no reims URL (set VMM_REIMS_URL or edit upstreams.conf)"
-    patches="${VMM_REIMS_PATCHES:-gtk-present}"
+    patches="${VMM_REIMS_PATCHES:-reims-gtk}"
     if [ ! -d "$src/.git" ]; then
         [ "${VMM_OFFLINE:-0}" = 1 ] && die "reims source missing at $src (offline)"
         note "clone reims $lock"
@@ -755,6 +757,105 @@ stage_reims() {
     note "reims-vgpu vendor lib staged at $stage"
 }
 
+# Generic GTK/Vulkan presenter library used by the common direct-scanout
+# patches. It reuses the upstream presenter crates from the pinned source
+# below, but is built and packaged as its own vmm-gtk artifact and API.
+do_vmm_gtk_vendored() {
+    local lock out url patches want g
+    local -a rflags=()
+    : "${VMM_SRC:?VMM_SRC is not set}"
+    : "${VMM_BUILD:?VMM_BUILD is not set}"
+    lock="${VMM_REIMS_LOCK:-$(conf_get reims lock)}"
+    [ -n "$lock" ] || die "reims lock missing (use --update)"
+    patches="${VMM_GTK_PRESENT_PATCHES:-gtk-present}"
+    out="${VMM_GTK_PRESENT_TARBALL:-$(artifact_out vmm-gtk)}"
+    url="${VMM_REIMS_URL:-$(conf_get reims url)}"
+    [ -n "$url" ] || die "no reims URL (set VMM_REIMS_URL or edit upstreams.conf)"
+    while IFS= read -r g; do
+        [ -n "$g" ] && rflags+=("$g")
+    done < <(patch_resolve vmm-gtk "$patches")
+    want=$(patchset_hash vmm-gtk "${rflags[@]}")
+
+    if [ -n "${VMM_GTK_PRESENT_TARBALL:-}" ]; then
+        [ -f "$VMM_GTK_PRESENT_TARBALL" ] ||
+            die "no such tarball: $VMM_GTK_PRESENT_TARBALL"
+        printf '%s\n' "$VMM_GTK_PRESENT_TARBALL"
+        return 0
+    fi
+    vendor_artifact vmm-gtk "$out" "$want"
+}
+
+artifact_build_vmm_gtk() {
+    local src lock build_dir out url patches stage pc
+    : "${VMM_SRC:?VMM_SRC is not set}"
+    src="${VMM_REIMS_SRC:-$VMM_SRC/reims}"
+    lock="${VMM_REIMS_LOCK:-$(conf_get reims lock)}"
+    build_dir="${VMM_BUILD:?VMM_BUILD is not set}"
+    [ -n "$lock" ] || die "reims lock missing (use --update)"
+    out="${VMM_ARTIFACT_OUT:?VMM_ARTIFACT_OUT is not set}"
+    url="${VMM_REIMS_URL:-$(conf_get reims url)}"
+    [ -n "$url" ] || die "no reims URL (set VMM_REIMS_URL or edit upstreams.conf)"
+    patches="${VMM_GTK_PRESENT_PATCHES:-gtk-present}"
+    if [ ! -d "$src/.git" ]; then
+        [ "${VMM_OFFLINE:-0}" = 1 ] &&
+            die "presenter source missing at $src (offline)"
+        note "clone reims $lock"
+        rm -rf "$src"
+        mkdir -p "$(dirname "$src")"
+        git clone --quiet "$url" "$src" || die "reims clone failed"
+    fi
+    ( cd "$src" && git checkout --quiet --force "$lock" ) ||
+        die "reims checkout $lock failed"
+    rm -f "$src/.vmm-patched"
+    patch_apply vmm-gtk "$src" "$patches"
+
+    note "build vmm-gtk Rust presenter library $lock"
+    ( cd "$src" && CARGO_PROFILE_RELEASE_DEBUG=false \
+        cargo build --release --locked -p vmm-gtk ) ||
+        die "vmm-gtk build failed"
+    stage="$build_dir/vmm-gtk-out"
+    rm -rf "$stage"
+    mkdir -p "$stage/lib/pkgconfig" "$stage/include"
+    cp -a "$src/target/release/libvmm_gtk.so" "$stage/lib/" ||
+        die "vmm-gtk library missing"
+    if command -v patchelf >/dev/null 2>&1; then
+        patchelf --set-soname libvmm_gtk.so "$stage/lib/libvmm_gtk.so" ||
+            die "cannot set vmm-gtk soname"
+    fi
+    cp -a "$src/crates/vmm-gtk/include/vmm_gtk.h" "$stage/include/" ||
+        die "vmm_gtk.h missing"
+    pc="$stage/lib/pkgconfig/vmm-gtk.pc"
+    cat > "$pc" <<'EOF'
+# Written for the VMM GTK presenter.
+prefix=${pcfiledir}/../..
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: vmm-gtk
+Description: Generic Vulkan GTK dma-buf presenter for QEMU scanouts
+Version: 0.1.0
+Libs: -L${libdir} -lvmm_gtk
+Cflags: -I${includedir}
+EOF
+    mkdir -p "$(dirname "$out")"
+    tar czf "$out" -C "$stage" . || die "vmm-gtk package missing"
+    rm -rf "$stage"
+}
+
+stage_vmm_gtk() {
+    local vendor stage
+    vendor=$(artifact_out vmm-gtk)
+    [ -f "$vendor" ] || die "vmm-gtk vendor tarball missing: $vendor"
+    stage="$VMM_BUILD/vmm-gtk"
+    rm -rf "$stage"
+    mkdir -p "$stage"
+    vmm_extract_tar "$vendor" "$stage" 0
+    export PKG_CONFIG_PATH="$stage/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+    export LDFLAGS="-L$stage/lib ${LDFLAGS:-}"
+    export CPPFLAGS="-I$stage/include ${CPPFLAGS:-}"
+    note "vmm-gtk presenter lib staged at $stage"
+}
+
 stage_dxvk() {
     local ver dxvk stage
     ver="$(conf_get dxvk-native lock)"; ver="${ver#v}"
@@ -825,21 +926,24 @@ artifact_build_embed_shim() {
 }
 
 do_qemu() {
-    local patches="${1:-}" qsrc reims=0
+    local patches="${1:-}" qsrc reims=0 gtk_present=0
     : "${VMM_PREFIX:?VMM_PREFIX is not set}"
     : "${VMM_SRC:?VMM_SRC is not set}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
     qsrc="${VMM_QEMU_SRC:-$VMM_SRC/qemu-$(conf_get qemu lock)}"
     local -a resolved=()
-    local flag need_virgl=0 need_dxvk=0
+    # QEMU is always configured with virglrenderer and Venus enabled; dxvk
+    # libraries are only needed when one of the vmvga-capable patches is on.
+    local flag need_virgl=1 need_dxvk=0
     while IFS= read -r flag; do
         [ -n "$flag" ] && resolved+=("$flag")
     done < <(patch_resolve qemu "$patches")
     for flag in "${resolved[@]}"; do
         case "$flag" in
             reims) reims=1 ;;
-            gtk-egl|gtk-spice|gtk-reims|vmvga)
-                need_virgl=1; need_dxvk=1 ;;
+            gtk-present) gtk_present=1 ;;
+            gtk-egl|spice-gl|reims-gtk|vmvga)
+                need_dxvk=1 ;;
         esac
     done
     VMM_PREFIX="${VMM_PREFIX%/}"
@@ -848,6 +952,7 @@ do_qemu() {
     local jobs="${VMM_JOBS:-$(nproc 2>/dev/null || echo 4)}"
     local vprefix="$VMM_BUILD/virgl-prefix"
     local reims_stage="$VMM_BUILD/reims"
+    local gtk_stage="$VMM_BUILD/vmm-gtk"
     local stage="$VMM_BUILD/dxvk"
     local qbuild="$VMM_BUILD/qemu-build"
     local qreal
@@ -873,22 +978,30 @@ do_qemu() {
         do_reims_vendored >/dev/null
         stage_reims
     fi
+    if [ "$gtk_present" = 1 ]; then
+        do_vmm_gtk_vendored >/dev/null
+        stage_vmm_gtk
+    fi
     patch_apply qemu "$qsrc" "$patches"
 
     note "qemu configure (-Dsdl=disabled)"
+    local qemu_conf_flags="--enable-gtk --enable-opengl --enable-virglrenderer --enable-spice \
+        --disable-sdl --disable-docs --disable-werror"
+    if [ "$reims" = 1 ]; then
+        qemu_conf_flags="$qemu_conf_flags -Dreims_vgpu=enabled"
+    fi
+    if [ "$gtk_present" = 1 ]; then
+        qemu_conf_flags="$qemu_conf_flags -Dvmm_gtk=enabled"
+    fi
     if [ -f "$qbuild/build.ninja" ] &&
        { [ "$(cat "$qbuild/.vmm-prefix" 2>/dev/null)" != "$VMM_PREFIX" ] ||
-         [ "$(cat "$qbuild/.vmm-source" 2>/dev/null)" != "$qreal" ]; }; then
-        note "prefix or source moved; reconfiguring qemu build"
+         [ "$(cat "$qbuild/.vmm-source" 2>/dev/null)" != "$qreal" ] ||
+         [ "$(cat "$qbuild/.vmm-flags" 2>/dev/null)" != "$qemu_conf_flags" ]; }; then
+        note "qemu build settings changed; reconfiguring"
         rm -rf "$qbuild"
     fi
     if [ ! -f "$qbuild/build.ninja" ]; then
         mkdir -p "$qbuild"
-        local qemu_conf_flags="--enable-gtk --enable-opengl --enable-virglrenderer --enable-spice \
-            --disable-sdl --disable-docs --disable-werror"
-        if [ "$reims" = 1 ]; then
-            qemu_conf_flags="$qemu_conf_flags -Dreims_vgpu=enabled"
-        fi
         ( cd "$qbuild" && CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
             "$qsrc/configure" \
             --prefix="$VMM_PREFIX" \
@@ -896,6 +1009,7 @@ do_qemu() {
             $qemu_conf_flags )
         printf '%s\n' "$VMM_PREFIX" > "$qbuild/.vmm-prefix"
         printf '%s\n' "$qreal" > "$qbuild/.vmm-source"
+        printf '%s\n' "$qemu_conf_flags" > "$qbuild/.vmm-flags"
     fi
     CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
     ninja -C "$qbuild" -j "$jobs"
@@ -913,13 +1027,23 @@ do_qemu() {
         cp -a "$reims_stage"/bin/reims-vgpu-compile "$VMM_PREFIX/bin/"
         cp -a "$(artifact_rom reims)" "$VMM_PREFIX/share/firmware/"
     fi
+    if [ "$gtk_present" = 1 ]; then
+        note "vmm-gtk runtime libs"
+        mkdir -p "$VMM_PREFIX/lib" "$VMM_PREFIX/lib/pkgconfig" "$VMM_PREFIX/include"
+        cp -a "$gtk_stage"/lib/libvmm_gtk.so "$VMM_PREFIX/lib/"
+        cp -a "$gtk_stage"/lib/pkgconfig/vmm-gtk.pc "$VMM_PREFIX/lib/pkgconfig/"
+        cp -a "$gtk_stage"/include/vmm_gtk.h "$VMM_PREFIX/include/"
+    fi
 
     note "runtime libs"
     mkdir -p "$VMM_PREFIX/lib" "$VMM_PREFIX/libexec"
     cp -a "$vprefix"/lib/x86_64-linux-gnu/libvirglrenderer.so* "$VMM_PREFIX/lib/"
     cp -a "$vprefix"/libexec/. "$VMM_PREFIX/libexec/"
-    cp -a "$stage"/usr/lib/libdxvk_*.so* "$VMM_PREFIX/lib/" 2>/dev/null ||
-        cp -a "$stage"/usr/lib/libdxvk_*.so* "$VMM_PREFIX/lib64/"
+    if [ "$need_dxvk" = 1 ]; then
+        cp -a "$stage"/usr/lib/libdxvk_*.so* "$VMM_PREFIX/lib/" 2>/dev/null ||
+            cp -a "$stage"/usr/lib/libdxvk_*.so* "$VMM_PREFIX/lib64/" ||
+            die "dxvk runtime libs missing"
+    fi
 
     note "rpath"
     local bin
@@ -1124,6 +1248,7 @@ case "${1:-}" in
         ;;
     dxvk) do_dxvk ;;
     reims-vendored) do_reims_vendored ;;
+    vmm-gtk-vendored) do_vmm_gtk_vendored ;;
     artifact) artifact_run "${2:-}" ;;
     ""|-h|--help) build_usage ;;
     *) die "unknown command: $1" ;;

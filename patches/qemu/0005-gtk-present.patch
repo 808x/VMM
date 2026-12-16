@@ -1,0 +1,334 @@
+# VMM_PAGE: qemu
+# VMM_FLAG: gtk-present
+# VMM_NAME: GTK Vulkan presenter plumbing
+# VMM_DESC: Present dma-buf scanouts directly in the GTK window and track their geometry for input
+# VMM_SECTION: Common
+# VMM_TICK: no
+# VMM_DEPS: gtk-egl
+
+diff --git a/include/ui/gtk.h b/include/ui/gtk.h
+index 106a6a1..0922015 100644
+--- a/include/ui/gtk.h
++++ b/include/ui/gtk.h
+@@ -46,2 +46,10 @@ typedef struct VirtualGfxConsole {
+     double scale_y;
++    /* GTK scanout surface state for the generic direct presenter. */
++    Display *xdisplay;
++    uint64_t xid;
++    /* The guest is scanning out a blob dma-buf through the Vulkan presenter. */
++    bool direct_dmabuf;
++    uint32_t direct_width;
++    uint32_t direct_height;
++    uint32_t direct_stride;
+ #if defined(CONFIG_OPENGL)
+@@ -168,2 +176,3 @@ void gd_gl_wait_sync(VirtualConsole *vc, void *sync);
+ void gd_release_dmabuf(VirtualConsole *vc, QemuDmaBuf *dmabuf);
++bool gd_gfx_x11_surface(VirtualConsole *vc, Display **dpy, uint64_t *xid);
+ 
+@@ -190,2 +199,5 @@ void gd_egl_scanout_dmabuf(DisplayChangeListener *dcl,
+                            QemuDmaBuf *dmabuf);
++#ifdef CONFIG_GBM
++void gd_egl_present_dmabuf(VirtualConsole *vc, QemuDmaBuf *dmabuf);
++#endif
+ void gd_egl_cursor_dmabuf(DisplayChangeListener *dcl,
+diff --git a/meson.build b/meson.build
+index 35e10d8..3b2aed5 100644
+--- a/meson.build
++++ b/meson.build
+@@ -846,2 +846,7 @@ synchronization = not_found
+ host_dsosuf = '.so'
++vmm_gtk = not_found
++if host_os == 'linux'
++  vmm_gtk = dependency('vmm-gtk', method: 'pkg-config',
++                       required: get_option('vmm_gtk'))
++endif
+ if host_os == 'windows'
+@@ -5065,2 +5070,3 @@ summary_info += {'selinux':           selinux}
+ summary_info += {'libdw':             libdw}
++summary_info += {'vmm-gtk presenter':  vmm_gtk}
+ if host_os == 'freebsd'
+diff --git a/meson_options.txt b/meson_options.txt
+index ada2334..30b0076 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -256,2 +256,4 @@ option('virglrenderer', type : 'feature', value : 'auto',
+        description: 'virgl rendering support')
++option('vmm_gtk', type : 'feature', value : 'auto',
++       description: 'generic GTK Vulkan scanout presenter (vmm-gtk)')
+ option('rutabaga_gfx', type : 'feature', value : 'auto',
+diff --git a/scripts/meson-buildoptions.sh b/scripts/meson-buildoptions.sh
+index 0f8b56b..f751cc2 100644
+--- a/scripts/meson-buildoptions.sh
++++ b/scripts/meson-buildoptions.sh
+@@ -228,2 +228,3 @@ meson_options_help() {
+   printf "%s\n" '  vmnet           vmnet.framework network backend support'
++  printf "%s\n" '  vmm-gtk         generic GTK Vulkan scanout presenter (vmm-gtk)'
+   printf "%s\n" '  vnc             VNC server'
+@@ -637,2 +638,4 @@ _meson_option_parse() {
+     --disable-vmnet) printf "%s" -Dvmnet=disabled ;;
++    --enable-vmm-gtk) printf "%s" -Dvmm_gtk=enabled ;;
++    --disable-vmm-gtk) printf "%s" -Dvmm_gtk=disabled ;;
+     --enable-vnc) printf "%s" -Dvnc=enabled ;;
+diff --git a/ui/gtk-egl.c b/ui/gtk-egl.c
+index 1166e94..73563d2 100644
+--- a/ui/gtk-egl.c
++++ b/ui/gtk-egl.c
+@@ -25,2 +25,3 @@
+ #include "system/system.h"
++#include <vmm_gtk.h>
+ 
+@@ -156,2 +157,5 @@ void gd_egl_draw(VirtualConsole *vc)
+ 
++    if (vc->gfx.direct_dmabuf) {
++        return;
++    }
+     if (!vc->gfx.gls || !vc->gfx.ds) {
+@@ -238,2 +242,6 @@ void gd_egl_refresh(DisplayChangeListener *dcl)
+ 
++    if (vc->gfx.direct_dmabuf) {
++        return;
++    }
++
+     gd_update_monitor_refresh_rate(
+@@ -319,2 +327,9 @@ void gd_egl_scanout_disable(DisplayChangeListener *dcl)
+ 
++    if (vc->gfx.direct_dmabuf) {
++        vmm_gtk_dmabuf_release();
++        vc->gfx.direct_dmabuf = false;
++    }
++    vc->gfx.direct_width = 0;
++    vc->gfx.direct_height = 0;
++    vc->gfx.direct_stride = 0;
+     vc->gfx.w = 0;
+@@ -333,2 +348,3 @@ void gd_egl_scanout_texture(DisplayChangeListener *dcl,
+ 
++    vc->gfx.direct_dmabuf = false;
+     vc->gfx.x = x;
+@@ -354,2 +370,61 @@ void gd_egl_scanout_texture(DisplayChangeListener *dcl,
+ 
++#ifdef CONFIG_GBM
++void gd_egl_present_dmabuf(VirtualConsole *vc, QemuDmaBuf *dmabuf)
++{
++    Display *xdisplay;
++    uint64_t xid;
++    int nfds, nstrides, noffsets;
++    int fd;
++    uint32_t w, h, rc;
++    const int *fds = qemu_dmabuf_get_fds(dmabuf, &nfds);
++    const uint32_t *strides = qemu_dmabuf_get_strides(dmabuf, &nstrides);
++    const uint32_t *offsets = qemu_dmabuf_get_offsets(dmabuf, &noffsets);
++
++    if (nfds <= 0 || nstrides <= 0 || noffsets <= 0 ||
++        !gd_gfx_x11_surface(vc, &xdisplay, &xid)) {
++        return;
++    }
++    w = qemu_dmabuf_get_width(dmabuf);
++    h = qemu_dmabuf_get_height(dmabuf);
++    /* Push the GTK widget's size back so the guest sets a mode that
++     * fills the window instead of staying at 640x480 in the corner. */
++    if (vc->gfx.dcl.con && qemu_console_ui_info_supported(vc->gfx.dcl.con)) {
++        QemuUIInfo info = *qemu_console_get_ui_info(vc->gfx.dcl.con);
++        GdkDisplay *display = gdk_display_get_default();
++        GdkMonitor *monitor = display ? gdk_display_get_primary_monitor(display) : NULL;
++        if (monitor) {
++            GdkRectangle work;
++            gdk_monitor_get_workarea(monitor, &work);
++            if (work.width > 0 && work.height > 0) {
++                info.width = work.width;
++                info.height = work.height;
++            }
++        }
++        if (info.width == 0 || info.height == 0) {
++            info.width = gtk_widget_get_allocated_width(vc->gfx.drawing_area);
++            info.height = gtk_widget_get_allocated_height(vc->gfx.drawing_area);
++        }
++        qemu_console_set_ui_info(vc->gfx.dcl.con, &info, false);
++        gtk_widget_set_size_request(vc->gfx.drawing_area, info.width, info.height);
++    }
++    fd = dup(fds[0]);
++    rc = fd >= 0 ? vmm_gtk_dmabuf_update(fd, w, h, strides[0], offsets[0]) : 1;
++    if (rc != 0) {
++        fd = dup(fds[0]);
++        rc = fd >= 0 ? vmm_gtk_dmabuf_install(fd, xdisplay, xid, w, h,
++                                             strides[0], offsets[0]) : 1;
++    }
++    vc->gfx.direct_dmabuf = (rc == 0);
++    if (vc->gfx.direct_dmabuf) {
++        vc->gfx.direct_width = w;
++        vc->gfx.direct_height = h;
++        vc->gfx.direct_stride = strides[0];
++    } else {
++        vc->gfx.direct_width = 0;
++        vc->gfx.direct_height = 0;
++        vc->gfx.direct_stride = 0;
++    }
++}
++#endif
++
+ void gd_egl_scanout_dmabuf(DisplayChangeListener *dcl,
+@@ -362,2 +437,3 @@ void gd_egl_scanout_dmabuf(DisplayChangeListener *dcl,
+ 
++    vc->gfx.direct_dmabuf = false;
+     eglMakeCurrent(qemu_egl_display, vc->gfx.esurface,
+@@ -506,2 +582,7 @@ void gd_egl_flush(DisplayChangeListener *dcl,
+ 
++    if (vc->gfx.direct_dmabuf) {
++        vmm_gtk_dmabuf_present();
++        return;
++    }
++
+     if (vc->gfx.guest_fb.dmabuf && !vc->gfx.draw_submitted) {
+diff --git a/ui/gtk.c b/ui/gtk.c
+index d764591..5c030c7 100644
+--- a/ui/gtk.c
++++ b/ui/gtk.c
+@@ -64,2 +64,26 @@
+ #include "qom/object.h"
++#include <vmm_gtk.h>
++
++static bool gd_is_direct_dmabuf(VirtualConsole *vc)
++{
++    return vc->gfx.direct_dmabuf;
++}
++
++bool gd_gfx_x11_surface(VirtualConsole *vc, Display **dpy, uint64_t *xid)
++{
++#ifdef GDK_WINDOWING_X11
++    GdkWindow *gwin = gtk_widget_get_window(vc->gfx.drawing_area);
++
++    if (!gwin || !GDK_IS_X11_WINDOW(gwin)) {
++        return false;
++    }
++    *dpy = gdk_x11_display_get_xdisplay(gdk_window_get_display(gwin));
++    *xid = gdk_x11_window_get_xid(GDK_X11_WINDOW(gwin));
++    return *dpy != NULL && *xid != 0;
++#else
++    *dpy = NULL;
++    *xid = 0;
++    return false;
++#endif
++}
+ 
+@@ -792,2 +816,5 @@ static void gd_resize_event(GtkGLArea *area,
+     GdkWindow *window = gtk_widget_get_window(GTK_WIDGET(area));
++    if (gd_is_direct_dmabuf(vc)) {
++        vmm_gtk_dmabuf_resize(width, height);
++    }
+     const int gs = gdk_window_get_scale_factor(window);
+@@ -942,2 +969,8 @@ static gboolean gd_draw_event(GtkWidget *widget, cairo_t *cr, void *opaque)
+ 
++    if (gd_is_direct_dmabuf(vc)) {
++        /* Damage-driven re-blit: present the last scanout on GTK damage. */
++        vmm_gtk_dmabuf_present();
++        return FALSE;
++    }
++
+ #if defined(CONFIG_OPENGL)
+@@ -1023,4 +1056,9 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
+ 
+-    ww_surface = surface_width(vc->gfx.ds) * vc->gfx.scale_x;
+-    wh_surface = surface_height(vc->gfx.ds) * vc->gfx.scale_y;
++    if (gd_is_direct_dmabuf(vc)) {
++        ww_surface = vc->gfx.direct_width;
++        wh_surface = vc->gfx.direct_height;
++    } else {
++        ww_surface = surface_width(vc->gfx.ds) * vc->gfx.scale_x;
++        wh_surface = surface_height(vc->gfx.ds) * vc->gfx.scale_y;
++    }
+     ww_widget = gtk_widget_get_allocated_width(widget);
+@@ -1046,4 +1084,6 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
+      */
+-    fbx = (motion->x - wx_offset) / vc->gfx.scale_x;
+-    fby = (motion->y - wy_offset) / vc->gfx.scale_y;
++    double input_scale_x = gd_is_direct_dmabuf(vc) ? 1.0 : vc->gfx.scale_x;
++    double input_scale_y = gd_is_direct_dmabuf(vc) ? 1.0 : vc->gfx.scale_y;
++    fbx = (motion->x - wx_offset) / input_scale_x;
++    fby = (motion->y - wy_offset) / input_scale_y;
+ 
+@@ -1053,11 +1093,16 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
+     if (qemu_input_is_absolute(vc->gfx.dcl.con)) {
+-        if (fbx < 0 || fby < 0 ||
+-            fbx >= surface_width(vc->gfx.ds) ||
+-            fby >= surface_height(vc->gfx.ds)) {
++        uint32_t sw, sh;
++
++        if (gd_is_direct_dmabuf(vc)) {
++            sw = vc->gfx.direct_width;
++            sh = vc->gfx.direct_height;
++        } else {
++            sw = surface_width(vc->gfx.ds);
++            sh = surface_height(vc->gfx.ds);
++        }
++        if (fbx < 0 || fby < 0 || fbx >= (int)sw || fby >= (int)sh) {
+             return TRUE;
+         }
+-        qemu_input_queue_abs(vc->gfx.dcl.con, INPUT_AXIS_X, fbx,
+-                             0, surface_width(vc->gfx.ds));
+-        qemu_input_queue_abs(vc->gfx.dcl.con, INPUT_AXIS_Y, fby,
+-                             0, surface_height(vc->gfx.ds));
++        qemu_input_queue_abs(vc->gfx.dcl.con, INPUT_AXIS_X, fbx, 0, sw);
++        qemu_input_queue_abs(vc->gfx.dcl.con, INPUT_AXIS_Y, fby, 0, sh);
+         qemu_input_event_sync();
+@@ -2320,2 +2365,34 @@ static void gd_vcs_init(GtkDisplayState *s)
+ 
++static void gd_surface_realize(GtkWidget *widget, VirtualConsole *vc)
++{
++    if (!vc->gfx.dcl.con ||
++        !gd_gfx_x11_surface(vc, &vc->gfx.xdisplay, &vc->gfx.xid)) {
++        vc->gfx.xdisplay = NULL;
++        vc->gfx.xid = 0;
++    }
++}
++
++static void gd_surface_unrealize(GtkWidget *widget, VirtualConsole *vc)
++{
++    if (vc->gfx.direct_dmabuf) {
++        vmm_gtk_dmabuf_release();
++        vc->gfx.direct_dmabuf = false;
++    }
++    vc->gfx.direct_width = 0;
++    vc->gfx.direct_height = 0;
++    vc->gfx.direct_stride = 0;
++    vc->gfx.xdisplay = NULL;
++    vc->gfx.xid = 0;
++}
++
++static void gd_surface_size_allocate(GtkWidget *widget,
++                                     GtkAllocation *allocation, void *opaque)
++{
++    VirtualConsole *vc = opaque;
++
++    if (vc->gfx.direct_dmabuf) {
++        vmm_gtk_dmabuf_resize(allocation->width, allocation->height);
++    }
++}
++
+ static void gd_connect_vc_gfx_signals(VirtualConsole *vc)
+@@ -2333,2 +2410,8 @@ static void gd_connect_vc_gfx_signals(VirtualConsole *vc)
+ #endif
++    g_signal_connect(vc->gfx.drawing_area, "realize",
++                     G_CALLBACK(gd_surface_realize), vc);
++    g_signal_connect(vc->gfx.drawing_area, "unrealize",
++                     G_CALLBACK(gd_surface_unrealize), vc);
++    g_signal_connect(vc->gfx.drawing_area, "size-allocate",
++                     G_CALLBACK(gd_surface_size_allocate), vc);
+     if (qemu_console_is_graphic(vc->gfx.dcl.con)) {
+@@ -2478,2 +2561,8 @@ add_gfx_console(GtkDisplayState *s, QemuConsole *con)
+     vc->gfx.scale_y = vc->gfx.preferred_scale;
++    vc->gfx.xdisplay = NULL;
++    vc->gfx.xid = 0;
++    vc->gfx.direct_dmabuf = false;
++    vc->gfx.direct_width = 0;
++    vc->gfx.direct_height = 0;
++    vc->gfx.direct_stride = 0;
+ 
+diff --git a/ui/meson.build b/ui/meson.build
+index 39829a2..acc2fb5 100644
+--- a/ui/meson.build
++++ b/ui/meson.build
+@@ -158,2 +158,5 @@ if gtk.found()
+   gtk_ss.add(gtk, vte, pixman, files('gtk.c'))
++  if vmm_gtk.found()
++    gtk_ss.add(vmm_gtk)
++  endif
+   gtk_ss.add(files('gtk-clipboard.c'))

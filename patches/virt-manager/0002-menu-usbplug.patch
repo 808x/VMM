@@ -1,7 +1,8 @@
 # VMM_PAGE: virt-manager
-# VMM_FLAG: usb-menu
-# VMM_NAME: USB hotplug submenu
+# VMM_FLAG: menu-usbplug
+# VMM_NAME: USB hotplug menu
 # VMM_DESC: USB redirect submenu with a signal-fed device cache
+# VMM_SECTION: Common
 # VMM_TICK: yes
 # VMM_INSTALL: modules/usb_redirect.py:virtManager
 # VMM_INSTALL: modules/menu_error.py:virtManager

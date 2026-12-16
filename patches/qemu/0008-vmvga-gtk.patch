@@ -1,17 +1,16 @@
 # VMM_PAGE: qemu
-# VMM_FLAG: gtk-vmvga
+# VMM_FLAG: vmvga-gtk
 # VMM_NAME: vmvga resolution + DXVK scanout integration
 # VMM_DESC: Host-driven guest resolution plus host-side DXVK scanout readback and damage tracking for Windows vmvga guests
+# VMM_SECTION: Windows
 # VMM_TICK: no
-# VMM_DEPS: -
+# VMM_DEPS: vmvga,gtk-present
 
 diff --git a/hw/display/include/vmware_vga_compat.h b/hw/display/include/vmware_vga_compat.h
 index 80cb2aa..05595cf 100644
 --- a/hw/display/include/vmware_vga_compat.h
 +++ b/hw/display/include/vmware_vga_compat.h
-@@ -77,6 +77,23 @@ static inline void vmvga_console_mouse_set(QemuConsole *con, int x, int y,
- static inline void vmvga_console_update(QemuConsole *con, int x, int y,
-                                         int w, int h)
+@@ -79,2 +79,19 @@ static inline void vmvga_console_update(QemuConsole *con, int x, int y,
  {
 +    /* A display surface with a NULL pixman image can exist transiently
 +     * during direct-dmabuf mode switches.  Display listeners (notably
@@ -31,11 +30,7 @@ index 80cb2aa..05595cf 100644
 +        return;
 +    }
  #if QEMU_VERSION_MAJOR == 11 && QEMU_VERSION_MINOR >= 1
-       qemu_console_update(con, x, y, w, h);
- #else
-@@ -198,4 +215,46 @@ static inline void vmvga_memory_region_set_dirty_mask(MemoryRegion *mr,
- #define VMVGA_GFX_UPDATE_DONE() return
- #endif
+@@ -200,2 +217,44 @@ static inline void vmvga_memory_region_set_dirty_mask(MemoryRegion *mr,
  
 +/* VMVGA_TIMING=1: aggregated timing every 120 calls; removable. */
 +typedef struct VMSVGaTiming {
@@ -84,9 +79,7 @@ diff --git a/hw/display/include/vmware_vga_dxvk_wsi.h b/hw/display/include/vmwar
 index af55d3f..ff901a2 100644
 --- a/hw/display/include/vmware_vga_dxvk_wsi.h
 +++ b/hw/display/include/vmware_vga_dxvk_wsi.h
-@@ -39,5 +39,24 @@ void vmsvga3d_dxvk_wsi_destroy(VMSVGA3DDxvkWsi *wsi);
- void vmsvga3d_dxvk_wsi_resize(VMSVGA3DDxvkWsi *wsi, uint32_t width,
-                                uint32_t height);
+@@ -41,2 +41,21 @@ void vmsvga3d_dxvk_wsi_resize(VMSVGA3DDxvkWsi *wsi, uint32_t width,
  void *vmsvga3d_dxvk_wsi_window(VMSVGA3DDxvkWsi *wsi);
 +/* Host X window to present into.  Called from the GTK UI once the drawing
 + * area is realized; the WSI uses it to create a real Xlib Vulkan surface
@@ -108,36 +101,23 @@ index af55d3f..ff901a2 100644
 +void vmsvga3d_dxvk_wsi_set_content_size(uint32_t width, uint32_t height);
 +void vmsvga3d_dxvk_wsi_get_size(uint32_t *width, uint32_t *height);
  
- #endif
 diff --git a/hw/display/vmware_vga.c b/hw/display/vmware_vga.c
 index 40eb383..c506c8f 100644
 --- a/hw/display/vmware_vga.c
 +++ b/hw/display/vmware_vga.c
-@@ -47,6 +47,7 @@
- #pragma pack(pop)
- #include "migration/vmstate.h"
+@@ -49,2 +49,3 @@
  #include "vga_int.h"
 +#include "ui/dmabuf.h"
  
- #define SVGA_CAP_ALPHA_BLEND 0x00002000
- #define SVGA_CAP_GLYPH 0x00000400
-@@ -274,13 +275,11 @@ struct vmsvga_cursor_source_s {
- #define VPRINT(...)
- #endif
+@@ -276,3 +277,2 @@ struct vmsvga_cursor_source_s {
  
 -#define VMVGA_DIAG_BLIT_FAIL 1
  
- #if VMVGA_DIAG_BLIT_FAIL
- #define VMVGA_BLIT_FAIL(fmt, ...)                                             \
-   do {                                                                         \
+@@ -282,3 +282,2 @@ struct vmsvga_cursor_source_s {
        if (vmsvga_trace_flight_enabled()) {                                       \
 -          fprintf(stderr, "VMVGA-BLIT-FAIL: " fmt "\n", ##__VA_ARGS__);          \
        }                                                                          \
-   } while (0)
- #else
-@@ -302,13 +301,13 @@ struct vmsvga_cursor_source_s {
-  * Categories set to 0 compile down to a constant-false branch.
-  */
+@@ -304,9 +303,9 @@ struct vmsvga_cursor_source_s {
  #define VMVGA_TRACE_STATE   1
 -#define VMVGA_TRACE_DRAW    1
 -#define VMVGA_TRACE_DIRTY   1
@@ -154,11 +134,7 @@ index 40eb383..c506c8f 100644
 +#define VMVGA_TRACE_FIFO    7
 +#define VMVGA_TRACE_3D      8
  
- /*
-  * High-volume diagnostics are intentionally disabled in normal debug builds.
-@@ -320,9 +319,9 @@ struct vmsvga_cursor_source_s {
- #define VMVGA_TRACE_DEEP_D3D9_STATE    0
- #define VMVGA_TRACE_DEEP_SHADER_CONST  0
+@@ -322,5 +321,5 @@ struct vmsvga_cursor_source_s {
  
 -#define VMVGA_TRACE_DEVCAP  1
 -#define VMVGA_TRACE_FLIGHT  1
@@ -167,11 +143,7 @@ index 40eb383..c506c8f 100644
 +#define VMVGA_TRACE_FLIGHT  10
 +#define VMVGA_TRACE_QEMU    11
  
- #define VMVGA_TRACE_CMD_MAX 256
- #define VMVGA_TRACE_DEVCAP_MAX 256
-@@ -338,22 +337,51 @@ struct vmsvga_cursor_source_s {
-  * device is unrealized. */
- static unsigned int vmvga_trace_debug_devices;
+@@ -340,2 +339,24 @@ static unsigned int vmvga_trace_debug_devices;
  
 +/* Essential categories (state changes, capability queries, error paths) are
 + * always emitted when debug=on.  High-volume categories (3D, FIFO, DRAW,
@@ -196,7 +168,7 @@ index 40eb383..c506c8f 100644
 +}
 +
  #define VMVGA_TRACE_LOCAL_MASTER_ENABLED() \
-   (vmvga_trace_debug_devices != 0)
+@@ -343,4 +364,7 @@ static unsigned int vmvga_trace_debug_devices;
  
 +/* High-volume categories are gated here so every caller (including indirect
 + * ones that use VMVGA_TRACE_LOCAL_ENABLED directly) sees the gate. */
@@ -205,15 +177,14 @@ index 40eb383..c506c8f 100644
 +  ((category) && VMVGA_TRACE_LOCAL_MASTER_ENABLED() &&                    \
 +   (vmsvga_trace_is_essential(category) || vmsvga_trace_verbose()))
  
- #define VMVGA_TRACE_LOCAL_CACHED(enabled, fmt, ...)                      \
+@@ -348,4 +372,4 @@ static unsigned int vmvga_trace_debug_devices;
    do {                                                                   \
 -      if (enabled) {                                                       \
 -          fprintf(stderr, "VMVGA-" fmt "\n", ##__VA_ARGS__);                 \
 +      if (enabled && vmsvga_trace_verbose()) {                           \
 +          fprintf(stderr, "VMVGA-" fmt "\n", ##__VA_ARGS__);             \
        };                                                                   \
-   } while (0)
- 
+@@ -354,4 +378,8 @@ static unsigned int vmvga_trace_debug_devices;
  #define VMVGA_TRACE_LOCAL(category, fmt, ...)                            \
 -  VMVGA_TRACE_LOCAL_CACHED(VMVGA_TRACE_LOCAL_ENABLED(category), fmt,     \
 -                            ##__VA_ARGS__)
@@ -224,11 +195,7 @@ index 40eb383..c506c8f 100644
 +      }                                                                  \
 +  } while (0)
  
- #if VMVGA_TRACE_QEMU
- #define VMVGA_QEMU_TRACE(event, call)                                         \
-@@ -442,6 +470,11 @@ struct vmsvga_state_s {
-     uint32_t disp_y;
-     uint32_t disp_width;
+@@ -444,2 +472,7 @@ struct vmsvga_state_s {
      uint32_t disp_height;
 +    /* Host-requested guest mode; not migrated. */
 +    uint32_t reso_wanted_width;
@@ -236,22 +203,14 @@ index 40eb383..c506c8f 100644
 +    int64_t reso_last_send_ms;
 +    uint32_t reso_sends;
      uint32_t devcap_val;
-     uint32_t gmrdesc;
-     uint32_t gmrid;
-@@ -613,6 +646,10 @@ struct vmsvga_state_s {
-     uint32_t damage_count;
-     VGACommonState vga;
+@@ -615,2 +648,6 @@ struct vmsvga_state_s {
      bool invalidated;
 +    /* Guest presentation-boundary counter for the FIFO present gate. */
 +    bool direct_have;
 +    uint64_t direct_present_seq;
 +    uint64_t direct_presented_seq;
      /* The host console surface is not migrated. Track whether it is currently
-      * bound to the selected SVGA scanout backing rather than the VGA path. */
-     bool svga_surface_bound;
-@@ -683,6 +720,15 @@ static inline bool vmsvga_vgpu9_modern_3d_capable(
-            s->svga3d_capable;
- }
+@@ -685,2 +722,11 @@ static inline bool vmsvga_vgpu9_modern_3d_capable(
  
 +/* A DisplaySurface can exist with a NULL pixman image during direct-dmabuf
 + * mode transitions (gd_egl_switch installs a fresh surface before the EGL
@@ -263,11 +222,7 @@ index 40eb383..c506c8f 100644
 +}
 +
  static inline bool vmsvga_command_buffers_capable(
-     const struct vmsvga_state_s *s)
- {
-@@ -714,7 +760,10 @@ static inline bool vmsvga_trace_devcap_enabled(void)
- 
- static inline bool vmsvga_trace_flight_enabled(void)
+@@ -716,3 +762,6 @@ static inline bool vmsvga_trace_flight_enabled(void)
  {
 -    return VMVGA_TRACE_LOCAL_ENABLED(VMVGA_TRACE_FLIGHT);
 +    /* Flight tracing (IRQ, SYNC, per-command) is extremely high-volume.
@@ -275,27 +230,15 @@ index 40eb383..c506c8f 100644
 +    return VMVGA_TRACE_LOCAL_ENABLED(VMVGA_TRACE_FLIGHT) &&
 +           vmsvga_trace_verbose();
  }
- 
- static inline bool vmsvga_trace_reg_read_enabled(void)
-@@ -1103,7 +1152,6 @@ static inline void vmsvga_trace_fifo_record(struct vmsvga_state_s *s,
- 
-     name = vmsvga_trace_fifo_cmd_name(cmd);
+@@ -1105,3 +1154,2 @@ static inline void vmsvga_trace_fifo_record(struct vmsvga_state_s *s,
      fprintf(stderr,
 -            "VMVGA-FIFO-FIRST cmd=%u name=%s class=%s supported3d=%u "
              "stop=0x%08x next=0x%08x sync=%u\n",
-             cmd, name != NULL ? name : (is_3d ? "SVGA3D" : "UNKNOWN"),
-             is_3d ? "3D" : "2D", supported_3d, s->fifo_stop,
-@@ -1153,7 +1201,6 @@ static inline void vmsvga_trace_fifo_stall(struct vmsvga_state_s *s,
- 
-     name = vmsvga_trace_fifo_cmd_name(cmd);
+@@ -1155,3 +1203,2 @@ static inline void vmsvga_trace_fifo_stall(struct vmsvga_state_s *s,
      fprintf(stderr,
 -            "VMVGA-FIFO-STALL stage=%s cmd=%u name=%s class=%s supported3d=%u "
              "stop=0x%08x next=0x%08x words=%d sync=%u repeat=%" PRIu64
-             " total=%" PRIu64 " sync_writes=%" PRIu64 " busy_reads=%" PRIu64
-             "\n",
-@@ -1768,6 +1815,22 @@ static inline void vmsvga_damage_flush(struct vmsvga_state_s *s)
-             VMVGA_TRACE_DRAW && trace_local,
-             "DAMAGE x=%u y=%u w=%u h=%u",
+@@ -1770,2 +1817,18 @@ static inline void vmsvga_damage_flush(struct vmsvga_state_s *s)
              rect->x, rect->y, rect->w, rect->h);
 +        /* Clamp damage rect to active scanout: bogus values during a
 +         * direct-dmabuf mode switch propagate to GTK and can trigger
@@ -314,11 +257,7 @@ index 40eb383..c506c8f 100644
 +            rect->h = s->active_height;
 +        }
          vmvga_console_update(s->vga.con, rect->x, rect->y, rect->w, rect->h);
-     }
- 
-@@ -5478,17 +5541,17 @@ static void vmsvga_trace_frontend_snapshot(struct vmsvga_state_s *s,
-     }
- 
+@@ -5480,13 +5543,13 @@ static void vmsvga_trace_frontend_snapshot(struct vmsvga_state_s *s,
      surface = qemu_console_surface(s->vga.con);
 -    data = surface != NULL ? surface_data(surface) : NULL;
 -    width = surface != NULL && surface_width(surface) > 0
@@ -337,11 +276,7 @@ index 40eb383..c506c8f 100644
 -    stride = surface != NULL && surface_stride(surface) > 0
 +    stride = vmsvga_surface_image_valid(surface) && surface_stride(surface) > 0
                   ? (uint32_t)surface_stride(surface)
-                  : 0;
- 
-@@ -5547,10 +5610,10 @@ static void vmsvga_trace_vga_state(struct vmsvga_state_s *s,
-     }
- 
+@@ -5549,6 +5612,6 @@ static void vmsvga_trace_vga_state(struct vmsvga_state_s *s,
      surface = qemu_console_surface(s->vga.con);
 -    surface_ptr = surface != NULL ? surface_data(surface) : NULL;
 +    surface_ptr = vmsvga_surface_image_valid(surface) ? surface_data(surface) : NULL;
@@ -350,31 +285,19 @@ index 40eb383..c506c8f 100644
 -    if (surface != NULL) {
 +    if (vmsvga_surface_image_valid(surface)) {
          if (surface_width(surface) > 0) {
-             surface_width_px = surface_width(surface);
-         }
-@@ -5915,7 +5978,7 @@ static void vmsvga_trace_gmr2_sample(struct vmsvga_state_s *s)
-         s->trace_gmr2_hash_valid && aggregate_hash != s->trace_gmr2_last_hash;
-     surface = qemu_console_surface(s->vga.con);
+@@ -5917,3 +5980,3 @@ static void vmsvga_trace_gmr2_sample(struct vmsvga_state_s *s)
  
 -    if (s->enable && s->active_valid && surface != NULL &&
 +    if (s->enable && s->active_valid && vmsvga_surface_image_valid(surface) &&
          surface_data(surface) != NULL && surface_stride(surface) > 0 &&
-         surface_height(surface) > 0) {
-         uint64_t bytes64 =
-@@ -5966,8 +6029,8 @@ static void vmsvga_trace_gmr2_sample(struct vmsvga_state_s *s)
-     }
- }
+@@ -5968,4 +6031,4 @@ static void vmsvga_trace_gmr2_sample(struct vmsvga_state_s *s)
  
 -static void vmsvga_fifo_run(struct vmsvga_state_s *s, bool flush_damage,
 -                            uint32_t dx_context)
 +static void vmsvga_fifo_run_inner(struct vmsvga_state_s *s, bool flush_damage,
 +                                  uint32_t dx_context)
  {
-     VPRINT("vmsvga_fifo_run was just executed\n");
-     int32_t len;
-@@ -7712,6 +7775,15 @@ static void vmsvga_fifo_run(struct vmsvga_state_s *s, bool flush_damage,
-  * A stalled command is left for the normal display-service path (or a legacy
-  * SVGA_REG_BUSY poll) rather than spinning the bottom half.
+@@ -7714,2 +7777,11 @@ static void vmsvga_fifo_run(struct vmsvga_state_s *s, bool flush_damage,
   */
 +static void vmsvga_fifo_run(struct vmsvga_state_s *s, bool flush_damage,
 +                            uint32_t dx_context)
@@ -386,20 +309,12 @@ index 40eb383..c506c8f 100644
 +}
 +
  static void vmsvga_fifo_bh(void *opaque)
- {
-     struct vmsvga_state_s *s = opaque;
-@@ -8067,7 +8139,7 @@ static inline uint32_t vmsvga_framebuffer_size(struct vmsvga_state_s *s)
-         size = (uint64_t)s->active_stride * s->active_height;
-     } else {
+@@ -8069,3 +8141,3 @@ static inline uint32_t vmsvga_framebuffer_size(struct vmsvga_state_s *s)
          DisplaySurface *surface = qemu_console_surface(s->vga.con);
 -        if (surface != NULL && surface_stride(surface) > 0 &&
 +        if (vmsvga_surface_image_valid(surface) && surface_stride(surface) > 0 &&
              surface_height(surface) > 0) {
-             size = (uint64_t)surface_stride(surface) * surface_height(surface);
-         }
-@@ -9026,6 +9098,14 @@ static inline void vmsvga_check_size(struct vmsvga_state_s *s)
-     VPRINT("vmsvga_check_size was just executed\n");
- 
+@@ -9028,2 +9100,10 @@ static inline void vmsvga_check_size(struct vmsvga_state_s *s)
      DisplaySurface *surface = qemu_console_surface(s->vga.con);
 +
 +    /* During direct-dmabuf present the console surface can legitimately be
@@ -410,40 +325,24 @@ index 40eb383..c506c8f 100644
 +    }
 +
      uint8_t *scanout;
-     uint32_t stride;
-     uint32_t display_depth;
-@@ -9180,7 +9260,8 @@ static inline uint32_t vmsvga_read_width(struct vmsvga_state_s *s)
- 
-     surface = qemu_console_surface(s->vga.con);
+@@ -9182,3 +9262,4 @@ static inline uint32_t vmsvga_read_width(struct vmsvga_state_s *s)
  
 -    return surface && surface_width(surface) > 0 ? surface_width(surface) : 1024;
 +    return vmsvga_surface_image_valid(surface) && surface_width(surface) > 0
 +               ? surface_width(surface) : 1024;
  }
- 
- static inline uint32_t vmsvga_read_height(struct vmsvga_state_s *s)
-@@ -9193,7 +9274,8 @@ static inline uint32_t vmsvga_read_height(struct vmsvga_state_s *s)
- 
-     surface = qemu_console_surface(s->vga.con);
+@@ -9195,3 +9276,4 @@ static inline uint32_t vmsvga_read_height(struct vmsvga_state_s *s)
  
 -    return surface && surface_height(surface) > 0 ? surface_height(surface) : 768;
 +    return vmsvga_surface_image_valid(surface) && surface_height(surface) > 0
 +               ? surface_height(surface) : 768;
  }
- 
- static uint32_t vmsvga_value_read(void *opaque, uint32_t address)
-@@ -9348,7 +9430,7 @@ static uint32_t vmsvga_value_read(void *opaque, uint32_t address)
-             ret = vmsvga_stride(s);
-         } else {
+@@ -9350,3 +9432,3 @@ static uint32_t vmsvga_value_read(void *opaque, uint32_t address)
              DisplaySurface *surface = qemu_console_surface(s->vga.con);
 -            ret = surface != NULL && surface_stride(surface) > 0
 +            ret = vmsvga_surface_image_valid(surface) && surface_stride(surface) > 0
                        ? surface_stride(surface)
-                       : 0;
-         }
-@@ -10303,6 +10385,30 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
-         cursor_update_from_fifo(s);
-     }
+@@ -10305,2 +10387,26 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
  
 +    /* Re-send the requested mode until the guest reports it, ~3s apart,
 +     * at most 60 times so a Tools-less guest cannot spin. */
@@ -470,39 +369,24 @@ index 40eb383..c506c8f 100644
 +    }
 +
      /* Current VirtualBox completes GPU queries from its pending-task pump
-      * rather than blocking END_QUERY on GetData.  The display refresh callback
-      * is QEMU's regular renderer-service point. */
-@@ -10329,7 +10435,8 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
-             if (s->legacy_handoff_rebind && !s->screen_defined &&
-                 s->screen_base != NULL) {
+@@ -10331,3 +10437,4 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
                  DisplaySurface *surface = qemu_console_surface(s->vga.con);
 -                if (surface == NULL || surface_data(surface) != s->screen_base) {
 +                if (!vmsvga_surface_image_valid(surface) ||
 +                    surface_data(surface) != s->screen_base) {
                      vmsvga_legacy_handoff_reset_state(s);
-                     vmsvga_screen_base_clear(s);
-                 }
-@@ -10341,7 +10448,8 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
-         if (s->legacy_handoff_rebind && !s->screen_defined &&
-             s->screen_base != NULL) {
+@@ -10343,3 +10450,4 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
              DisplaySurface *surface = qemu_console_surface(s->vga.con);
 -            if (surface == NULL || surface_data(surface) != s->screen_base) {
 +            if (!vmsvga_surface_image_valid(surface) ||
 +                surface_data(surface) != s->screen_base) {
                  vmsvga_legacy_handoff_reset_state(s);
-                 vmsvga_screen_base_clear(s);
-             }
-@@ -10371,13 +10479,38 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
-         goto done;
-     }
+@@ -10373,3 +10481,3 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
  
 -    vmsvga_trace_display_path(s, VMSVGA_TRACE_DISPLAY_SVGA);
 +        vmsvga_trace_display_path(s, VMSVGA_TRACE_DISPLAY_SVGA);
  
-     /* Screen-target writers only mark the bound target dirty.  Perform the
-      * readback/presentation here so command execution stays independent of the
-      * frontend refresh path and multiple writes coalesce into one update. */
-     (void)vmsvga3d_screen_target_flush_live(s);
+@@ -10380,2 +10488,27 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
  
 +    /* Present only on guest presentation boundaries, FIFO-paced to vblank. */
 +    {
@@ -530,11 +414,7 @@ index 40eb383..c506c8f 100644
 +    }
 +
      /*
-      * A scanout can be rebuilt through transient storage: vGPU9 can tear down
-      * a directly scanned-out Screen Object while BAR1 is being rewritten, and
-@@ -10443,19 +10576,23 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
-         if (vmsvga_trace_flight_enabled()) {
-             vmsvga_trace_frontend_snapshot(s, "damage-full");
+@@ -10445,4 +10578,8 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
          }
 -        vmvga_console_update(s->vga.con, 0, 0, s->active_width,
 -                             s->active_height);
@@ -545,10 +425,7 @@ index 40eb383..c506c8f 100644
 +                                 s->active_height);
 +        }
          s->invalidated = false;
-     } else {
-         vmsvga_damage_flush(s);
-     }
- 
+@@ -10453,7 +10590,7 @@ static VMVGA_GFX_UPDATE_RET vmsvga_update_display(void *opaque)
  done:
 -    if (vmsvga_trace_flight_enabled()) {
 -        vmsvga_trace_gmr2_sample(s);
@@ -561,11 +438,7 @@ index 40eb383..c506c8f 100644
 +            vmsvga_trace_flight_report(s, "display", false);
 +        }
      VMVGA_GFX_UPDATE_DONE();
- }
- 
-@@ -10466,6 +10603,11 @@ static void vmsvga_reset(DeviceState *dev)
-     struct pci_vmsvga_state_s *pci = VMVGA(dev);
-     struct vmsvga_state_s *s = &pci->chip;
+@@ -10468,2 +10605,7 @@ static void vmsvga_reset(DeviceState *dev)
  
 +    /* Guest reset/reboot invalidates the swapchain contents. */
 +    s->direct_have = false;
@@ -573,11 +446,7 @@ index 40eb383..c506c8f 100644
 +    s->direct_presented_seq = 0;
 +
      if (s->fifo_bh != NULL) {
-         qemu_bh_cancel(s->fifo_bh);
-     }
-@@ -11506,10 +11648,46 @@ static VMStateDescription vmstate_vmvga = {
-                            vmstate_vmvga_internal, struct vmsvga_state_s),
-             VMSTATE_END_OF_LIST()}};
+@@ -11508,2 +11650,37 @@ static VMStateDescription vmstate_vmvga = {
  
 +/* GTK window resize -> SVGA display topology + Resolution_Set. */
 +static void vmsvga_ui_info(void *opaque, uint32_t idx, QemuUIInfo *info)
@@ -615,16 +484,11 @@ index 40eb383..c506c8f 100644
 +}
 +
  static GraphicHwOps vmsvga_ops = {
-       .invalidate = vmsvga_invalidate_display,
-       .gfx_update = vmsvga_update_display,
+@@ -11512,2 +11689,3 @@ static GraphicHwOps vmsvga_ops = {
        .text_update = vmsvga_text_update,
 +      .ui_info = vmsvga_ui_info,
  };
- 
- static void vmsvga_init(DeviceState *dev, struct vmsvga_state_s *s,
-@@ -11758,6 +11936,15 @@ static void pci_vmsvga_realize(PCIDevice *dev, Error **errp)
-         return;
-     }
+@@ -11760,2 +11938,11 @@ static void pci_vmsvga_realize(PCIDevice *dev, Error **errp)
  
 +    /* Publish an XML-specified mode in the display-topology registers. */
 +    if (s->chip.reso_wanted_width != 0 && s->chip.reso_wanted_height != 0) {
@@ -636,11 +500,7 @@ index 40eb383..c506c8f 100644
 +    }
 +
      dev->config[PCI_INTERRUPT_PIN] = 1;
-     dev->config[PCI_INTERRUPT_LINE] = 0xff;
-     dev->config[PCI_LATENCY_TIMER] = 64;
-@@ -11870,6 +12057,11 @@ static VMVGA_PROPERTY_QUALIFIER Property vga_vmware_properties[] = {
-       DEFINE_PROP_BOOL("3d", struct pci_vmsvga_state_s,
-                        chip.enable_3d, true),
+@@ -11872,2 +12059,7 @@ static VMVGA_PROPERTY_QUALIFIER Property vga_vmware_properties[] = {
        DEFINE_PROP_STRING("vgpu", struct pci_vmsvga_state_s, chip.vgpu),
 +      /* Fixed host-requested resolution; 0 follows guest/window size. */
 +      DEFINE_PROP_UINT32("disp-width", struct pci_vmsvga_state_s,
@@ -648,25 +508,17 @@ index 40eb383..c506c8f 100644
 +      DEFINE_PROP_UINT32("disp-height", struct pci_vmsvga_state_s,
 +                         chip.reso_wanted_height, 0),
        VMVGA_PROPERTY_END
- };
- 
 diff --git a/hw/display/vmware_vga_3d.c b/hw/display/vmware_vga_3d.c
 index d079579..b7f2cde 100644
 --- a/hw/display/vmware_vga_3d.c
 +++ b/hw/display/vmware_vga_3d.c
-@@ -15371,6 +15371,9 @@ static bool vmsvga3d_screen_target_mark_dirty_live(
-             return true;
-         }
+@@ -15373,2 +15373,5 @@ static bool vmsvga3d_screen_target_mark_dirty_live(
  
 +        /* Presentation boundary: one frame to present. */
 +        s->direct_present_seq++;
 +
          /* A rapid valid-to-valid target flip may supersede queued damage
-          * before the display refresh consumes it.  Carry that presentation
-          * obligation to the newest target.  The next guest presentation
-@@ -16410,6 +16413,35 @@ static bool vmsvga3d_screen_target_flush_live_mode(
-     memcpy(rects, state->screen_target_dirty_rects,
-            rect_count * sizeof(rects[0]));
+@@ -16412,2 +16415,31 @@ static bool vmsvga3d_screen_target_flush_live_mode(
  
 +    if (vmsvga_timing_enabled() && rect_count > 0 &&
 +        sid < SVGA3D_MAX_SURFACE_IDS && state->surfaces[sid] != NULL &&
@@ -698,20 +550,12 @@ index d079579..b7f2cde 100644
 +    }
 +
      if (sid < SVGA3D_MAX_SURFACE_IDS) {
-         VMSVGA3DSurface *surface = state->surfaces[sid];
-         const struct svga3d_surface_desc *desc = NULL;
-@@ -17013,7 +17045,7 @@ static void vmsvga3d_screen_target_barrier_restore_live(
-     vmsvga3d_screen_target_barrier_clear_live(s);
- }
+@@ -17015,3 +17047,3 @@ static void vmsvga3d_screen_target_barrier_restore_live(
  
 -static bool vmsvga3d_screen_target_flush_live(struct vmsvga_state_s *s)
 +static bool vmsvga3d_screen_target_flush_live_inner(struct vmsvga_state_s *s)
  {
-     bool retired_pending = false;
- 
-@@ -17037,6 +17069,16 @@ static bool vmsvga3d_screen_target_flush_live(struct vmsvga_state_s *s)
-     return vmsvga3d_screen_target_flush_live_mode(s, true, false, false);
- }
+@@ -17039,2 +17071,12 @@ static bool vmsvga3d_screen_target_flush_live(struct vmsvga_state_s *s)
  
 +static bool vmsvga3d_screen_target_flush_live(struct vmsvga_state_s *s)
 +{
@@ -724,26 +568,18 @@ index d079579..b7f2cde 100644
 +}
 +
  static bool vmsvga3d_screen_target_quiesce_yieldable_live(
-     struct vmsvga_state_s *s, bool allow_d3d9_detach, bool *pending_out)
- {
 diff --git a/hw/display/vmware_vga_dxvk.c b/hw/display/vmware_vga_dxvk.c
 index 45c9d54..86c16aa 100644
 --- a/hw/display/vmware_vga_dxvk.c
 +++ b/hw/display/vmware_vga_dxvk.c
-@@ -27,6 +27,10 @@
- #include "qemu/osdep.h"
- #include "qapi/error.h"
+@@ -29,2 +29,6 @@
  
 +#include <stdio.h>
 +#include <stdarg.h>
 +#include <string.h>
 +
  #include "include/vmware_vga_vgpu9.h"
- #include "include/vmware_vga_video.h"
- #include "include/vmware_vga_vgpu10.h"
-@@ -34,6 +38,12 @@
- #include "include/vmware_vga_dxvk.h"
- #include "include/vmware_vga_dxvk_wsi.h"
+@@ -36,2 +40,8 @@
  
 +#include "ui/dmabuf.h"
 +#include "ui/console.h"
@@ -752,11 +588,7 @@ index 45c9d54..86c16aa 100644
 +                                     VMSVGA3DSurface *surface);
 +
  typedef struct vmsvga3d_dxvk_d3d9_query_s VMSVGA3DDxvkD3D9Query;
- typedef struct vmsvga3d_dxvk_d3d9_gb_query_s VMSVGA3DDxvkD3D9GBQuery;
- typedef struct vmsvga3d_dxvk_query_s VMSVGA3DDxvkQuery;
-@@ -97,6 +107,11 @@ struct vmsvga3d_dxvk_s {
-     void *d3d11_device1;
-     void *d3d11_context;
+@@ -99,2 +109,7 @@ struct vmsvga3d_dxvk_s {
      void *d3d11_context1;
 +    /* DXVK-owned swapchain: D3D11 presents straight to the host window. */
 +    void *d3d11_swapchain;
@@ -764,20 +596,12 @@ index 45c9d54..86c16aa 100644
 +    uint32_t d3d11_swapchain_height;
 +    uint32_t d3d11_swapchain_format;
      VMSVGA3DDxvkQuery *d3d11_queries;
-     VMSVGA3DDxvkState *d3d11_states;
-     VMSVGA3DDxvkShader *d3d11_shaders;
-@@ -610,6 +625,8 @@ struct vmsvga3d_dxvk_surface_s {
- #define VMSVGA3D_DXVK_ID3D11DEVICE1_CREATE_BLEND_STATE1 45u
- #define VMSVGA3D_DXVK_ID3D11DEVICE1_CREATE_RASTERIZER_STATE1 46u
+@@ -612,2 +627,4 @@ struct vmsvga3d_dxvk_surface_s {
  #define VMSVGA3D_DXVK_DXGI_FORMAT_R8G8B8A8_UNORM 28u
 +#define VMSVGA3D_DXVK_DXGI_FORMAT_B8G8R8A8_UNORM 87u
 +#define VMSVGA3D_DXVK_DXGI_FORMAT_B8G8R8A8_TYPELESS 90u
  #define VMSVGA3D_DXVK_DXGI_FORMAT_D24_UNORM_S8_UINT 45u
- #define VMSVGA3D_DXVK_D3D11_FORMAT_SUPPORT_BUFFER 0x00000001u
- #define VMSVGA3D_DXVK_D3D11_FORMAT_SUPPORT_IA_VERTEX_BUFFER 0x00000002u
-@@ -624,6 +641,12 @@ struct vmsvga3d_dxvk_surface_s {
- #define VMSVGA3D_DXVK_SVGA3D_DXFMT_SHADER_SAMPLE 0x00000002u
- #define VMSVGA3D_DXVK_SVGA3D_DXFMT_COLOR_RENDERTARGET 0x00000004u
+@@ -626,2 +643,8 @@ struct vmsvga3d_dxvk_surface_s {
  #define VMSVGA3D_DXVK_SVGA3D_DXFMT_DEPTH_RENDERTARGET 0x00000008u
 +
 +/* Sharing and linear-layout flags inherited from this texture's dma-buf
@@ -786,19 +610,11 @@ index 45c9d54..86c16aa 100644
 +#define VMSVGA3D_DXVK_D3D11_RESOURCE_MISC_SHARED_NTHANDLE 0x00000800u
 +#define VMSVGA3D_DXVK_DXN_MISC_LINEAR_EXPORT 0x40000000u
  #define VMSVGA3D_DXVK_SVGA3D_DXFMT_BLENDABLE 0x00000010u
- #define VMSVGA3D_DXVK_SVGA3D_DXFMT_MIPS 0x00000020u
- #define VMSVGA3D_DXVK_SVGA3D_DXFMT_ARRAY 0x00000040u
-@@ -749,6 +772,7 @@ struct vmsvga3d_dxvk_surface_s {
- #define VMSVGA3D_DXVK_D3D11_RESOURCE_DIMENSION_BUFFER 1u
- #define VMSVGA3D_DXVK_DXGI_R32_UINT 42u
+@@ -751,2 +774,3 @@ struct vmsvga3d_dxvk_surface_s {
  #define VMSVGA3D_DXVK_DXGI_R16_UINT 57u
 +#define VMSVGA3D_DXVK_DXGI_PRESENT_DO_NOT_WAIT 0x00000008u
  #define VMSVGA3D_DXVK_D3D11_RESOURCE_DIMENSION_TEXTURE1D 2u
- #define VMSVGA3D_DXVK_D3D11_RESOURCE_DIMENSION_TEXTURE2D 3u
- #define VMSVGA3D_DXVK_D3D11_RESOURCE_DIMENSION_TEXTURE3D 4u
-@@ -792,6 +816,16 @@ typedef struct vmsvga3d_dxvk_guid_s {
-     uint8_t data4[8];
- } VMSVGA3DDxvkGuid;
+@@ -794,2 +818,12 @@ typedef struct vmsvga3d_dxvk_guid_s {
  
 +/* IDXGIResource IID as defined by this DXVK's native dxgi.h:
 + * {035f3ab4-482e-4e50-b41f-8a7f8bd8960b} */
@@ -811,11 +627,7 @@ index 45c9d54..86c16aa 100644
 +    0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c } };
 +
  typedef void (*VMSVGA3DDxvkComFunction)(void);
- typedef int32_t (*VMSVGA3DDxvkQueryInterface)(
-     void *object, const VMSVGA3DDxvkGuid *iid, void **interface);
-@@ -1068,6 +1102,51 @@ typedef int32_t (*VMSVGA3DDxvkD3D11CreateDevice)(
-     const uint32_t *feature_levels, uint32_t feature_level_count,
-     uint32_t sdk_version, void **device, uint32_t *feature_level,
+@@ -1070,2 +1104,47 @@ typedef int32_t (*VMSVGA3DDxvkD3D11CreateDevice)(
      void **immediate_context);
 +
 +/* DXGI_SWAP_CHAIN_DESC / IDXGISwapChain layouts copied from DXVK's native
@@ -863,11 +675,7 @@ index 45c9d54..86c16aa 100644
 +typedef void (*VMSVGA3DDxvkD3D11Texture2DGetDesc)(
 +    void *texture, VMSVGA3DDxvkD3D11Texture2DDesc *desc);
  typedef int32_t (*VMSVGA3DDxvkD3D11CreateBuffer)(
-     void *device, const VMSVGA3DDxvkD3D11BufferDesc *desc,
-     const VMSVGA3DDxvkSubresourceData *initial_data, void **buffer);
-@@ -1635,14 +1714,49 @@ bool vmsvga3d_dxvk_d3d11_context1_acquire(VMSVGA3DDxvk *dxvk)
-     return true;
- }
+@@ -1637,5 +1716,22 @@ bool vmsvga3d_dxvk_d3d11_context1_acquire(VMSVGA3DDxvk *dxvk)
  
 -static bool vmsvga3d_dxvk_create_d3d11(VMSVGA3DDxvk *dxvk, Error **errp)
 +static bool vmsvga3d_dxvk_create_d3d11(VMSVGA3DDxvk *dxvk,
@@ -892,7 +700,7 @@ index 45c9d54..86c16aa 100644
 +        .swap_effect = 0,
 +    };
      const uint32_t feature_levels[] = { VMSVGA3D_DXVK_D3D_FEATURE_LEVEL_11_0 };
-     void *entry;
+@@ -1643,4 +1739,22 @@ static bool vmsvga3d_dxvk_create_d3d11(VMSVGA3DDxvk *dxvk, Error **errp)
      uint32_t feature_level = 0;
 +    uint32_t win_width, win_height;
      int32_t result;
@@ -915,25 +723,17 @@ index 45c9d54..86c16aa 100644
 +    swap_desc.buffer_desc.height = win_height;
 +
      if (dxvk == NULL || !dxvk->ready) {
-         return false;
-     }
-@@ -1656,11 +1770,11 @@ static bool vmsvga3d_dxvk_create_d3d11(VMSVGA3DDxvk *dxvk, Error **errp)
-         return false;
-     }
+@@ -1658,3 +1772,3 @@ static bool vmsvga3d_dxvk_create_d3d11(VMSVGA3DDxvk *dxvk, Error **errp)
  
 -    entry = dlsym(dxvk->d3d11_library, "D3D11CreateDevice");
 +    entry = dlsym(dxvk->d3d11_library, "D3D11CreateDeviceAndSwapChain");
      memcpy(&create_device, &entry, sizeof(create_device));
- 
+@@ -1662,3 +1776,3 @@ static bool vmsvga3d_dxvk_create_d3d11(VMSVGA3DDxvk *dxvk, Error **errp)
      if (create_device == NULL) {
 -        error_setg(errp, "%s has no D3D11CreateDevice entry point",
 +        error_setg(errp, "%s has no D3D11CreateDeviceAndSwapChain entry point",
                     VMSVGA3D_DXVK_D3D11_SONAME);
-         goto fail;
-     }
-@@ -1671,9 +1785,14 @@ static bool vmsvga3d_dxvk_create_d3d11(VMSVGA3DDxvk *dxvk, Error **errp)
-      * provide the complete level we target, or the renderer remains D3D9-only.
-      */
+@@ -1673,5 +1787,10 @@ static bool vmsvga3d_dxvk_create_d3d11(VMSVGA3DDxvk *dxvk, Error **errp)
      result = create_device(
 -        NULL, VMSVGA3D_DXVK_D3D_DRIVER_TYPE_HARDWARE, NULL, 0, feature_levels,
 -        G_N_ELEMENTS(feature_levels), VMSVGA3D_DXVK_D3D11_SDK_VERSION,
@@ -947,22 +747,14 @@ index 45c9d54..86c16aa 100644
 +        &feature_level, &dxvk->d3d11_context);
 +
  
-     if (!vmsvga3d_dxvk_succeeded(result) || dxvk->d3d11_device == NULL ||
-         dxvk->d3d11_context == NULL ||
-@@ -1688,6 +1807,10 @@ static bool vmsvga3d_dxvk_create_d3d11(VMSVGA3DDxvk *dxvk, Error **errp)
-         goto fail;
-     }
+@@ -1690,2 +1809,6 @@ static bool vmsvga3d_dxvk_create_d3d11(VMSVGA3DDxvk *dxvk, Error **errp)
  
 +    dxvk->d3d11_swapchain_width = win_width;
 +    dxvk->d3d11_swapchain_height = win_height;
 +    dxvk->d3d11_swapchain_format = swap_desc.buffer_desc.format;
 +
      return true;
- 
- fail:
-@@ -1709,6 +1832,12 @@ fail:
-         dxvk->d3d11_device1 = NULL;
-     }
+@@ -1711,2 +1834,8 @@ fail:
  
 +    if (dxvk->d3d11_swapchain != NULL) {
 +        vmsvga3d_dxvk_release(dxvk->d3d11_swapchain,
@@ -971,19 +763,12 @@ index 45c9d54..86c16aa 100644
 +    }
 +
      if (dxvk->d3d11_device != NULL) {
-         vmsvga3d_dxvk_release(dxvk->d3d11_device,
-                               VMSVGA3D_DXVK_IUNKNOWN_RELEASE);
-@@ -2021,12 +2150,21 @@ static bool vmsvga3d_dxvk_validate_environment(Error **errp)
-  * across the C ABI.  Keep the QEMU renderer isolated from ambient config
-  * files while its persistent device is created.
+@@ -2023,2 +2152,4 @@ static bool vmsvga3d_dxvk_validate_environment(Error **errp)
   */
 +static bool vmsvga3d_dxvk_set_fifo_config;
 +
  static bool vmsvga3d_dxvk_set_config_environment(char **saved,
-                                                   Error **errp)
- {
-     const char *config_file = g_getenv(VMSVGA3D_DXVK_CONFIG_FILE_ENV);
- 
+@@ -2029,2 +2160,9 @@ static bool vmsvga3d_dxvk_set_config_environment(char **saved,
      *saved = NULL;
 +    /* With vsync (Present syncInterval=1), tearFree=True makes DXVK's
 +     * pickPresentMode fall through to strict VK_PRESENT_MODE_FIFO_KHR.
@@ -993,36 +778,24 @@ index 45c9d54..86c16aa 100644
 +        g_setenv("DXVK_CONFIG", "dxvk.tearFree=True", true);
 +    }
      if (config_file != NULL) {
-         size_t length = strlen(config_file) + 1;
- 
-@@ -2061,10 +2199,14 @@ static void vmsvga3d_dxvk_restore_config_environment(char *saved)
-     }
- 
+@@ -2063,2 +2201,6 @@ static void vmsvga3d_dxvk_restore_config_environment(char *saved)
      g_free(saved);
 +    if (vmsvga3d_dxvk_set_fifo_config) {
 +        g_unsetenv("DXVK_CONFIG");
 +        vmsvga3d_dxvk_set_fifo_config = false;
 +    }
  }
- 
+@@ -2066,3 +2208,3 @@ static void vmsvga3d_dxvk_restore_config_environment(char *saved)
  /*
 - * DXVK 2.7.1 captures DXVK_LOG_LEVEL when its Logger singleton is created.
 + * DXVK captures DXVK_LOG_LEVEL when its Logger singleton is created.
   * Silence the native DXVK startup dump unless VMVGA debugging is enabled.
-  */
- static bool vmsvga3d_dxvk_set_log_environment(bool debug, char **saved,
-@@ -2321,7 +2463,7 @@ VMSVGA3DDxvk *vmsvga3d_dxvk_create(uint32_t width, uint32_t height,
-     {
-         Error *d3d11_err = NULL;
+@@ -2323,3 +2465,3 @@ VMSVGA3DDxvk *vmsvga3d_dxvk_create(uint32_t width, uint32_t height,
  
 -        if (vmsvga3d_dxvk_create_d3d11(dxvk, &d3d11_err)) {
 +        if (vmsvga3d_dxvk_create_d3d11(dxvk, width, height, &d3d11_err)) {
              dxvk->d3d11_ready = true;
-         }
-         error_free(d3d11_err);
-@@ -2687,6 +2829,12 @@ void vmsvga3d_dxvk_destroy(VMSVGA3DDxvk *dxvk)
-         dxvk->d3d11_device1 = NULL;
-     }
+@@ -2689,2 +2831,8 @@ void vmsvga3d_dxvk_destroy(VMSVGA3DDxvk *dxvk)
  
 +    if (dxvk->d3d11_swapchain != NULL) {
 +        vmsvga3d_dxvk_release(dxvk->d3d11_swapchain,
@@ -1031,20 +804,13 @@ index 45c9d54..86c16aa 100644
 +    }
 +
      if (dxvk->d3d11_device != NULL) {
-         vmsvga3d_dxvk_release(dxvk->d3d11_device,
-                               VMSVGA3D_DXVK_IUNKNOWN_RELEASE);
-@@ -4781,29 +4929,19 @@ bool vmsvga3d_dxvk_d3d11_constant_buffer_snapshot(
-     VMSVGA3DDxvk *dxvk, uint32_t cid, uint32_t stage_index,
-     uint32_t slot, const void *data, uint32_t copy_size, uint32_t size)
+@@ -4783,5 +4931,2 @@ bool vmsvga3d_dxvk_d3d11_constant_buffer_snapshot(
  {
 -    uint8_t *upload;
 -    bool success;
 -
      if (dxvk == NULL || stage_index >= SVGA3D_NUM_SHADERTYPE ||
-         slot >= SVGA3D_DX_MAX_CONSTBUFFERS || size == 0 ||
-         copy_size > size || (copy_size != 0 && data == NULL)) {
-         return false;
-     }
+@@ -4792,16 +4937,9 @@ bool vmsvga3d_dxvk_d3d11_constant_buffer_snapshot(
  
 -    upload = g_try_malloc0(size);
 -    if (upload == NULL) {
@@ -1068,19 +834,11 @@ index 45c9d54..86c16aa 100644
 +    return vmsvga3d_dxvk_d3d11_constant_buffer_define(
 +        dxvk, cid, stage_index, slot, data, size);
  }
- 
- bool vmsvga3d_dxvk_d3d11_constant_buffer_update(
-@@ -4813,7 +4951,6 @@ bool vmsvga3d_dxvk_d3d11_constant_buffer_update(
- #if defined(CONFIG_LINUX) && defined(__ELF__)
-     VMSVGA3DDxvkD3D11UpdateSubresource update = NULL;
+@@ -4815,3 +4953,2 @@ bool vmsvga3d_dxvk_d3d11_constant_buffer_update(
      VMSVGA3DDxvkConstantBuffer *buffer;
 -    uint8_t *upload;
  
-     if (!vmsvga3d_dxvk_ready(dxvk) || dxvk->d3d11_context == NULL ||
-         stage_index >= SVGA3D_NUM_SHADERTYPE ||
-@@ -4832,17 +4969,12 @@ bool vmsvga3d_dxvk_d3d11_constant_buffer_update(
-         return false;
-     }
+@@ -4834,13 +4971,8 @@ bool vmsvga3d_dxvk_d3d11_constant_buffer_update(
  
 -    upload = g_try_malloc0(size);
 -    if (upload == NULL) {
@@ -1100,20 +858,12 @@ index 45c9d54..86c16aa 100644
 +     * alloc + memcpy per constant buffer update. */
 +    update(dxvk->d3d11_context, buffer->buffer, 0, NULL, data, copy_size, size);
  
-     return true;
- #else
-@@ -7442,6 +7574,8 @@ static bool vmsvga3d_dxvk_d3d11_present_copy_srv_get(
-         desc.sample_desc.count = 1;
-         desc.usage = VMSVGA3D_DXVK_D3D11_USAGE_DEFAULT;
+@@ -7444,2 +7576,4 @@ static bool vmsvga3d_dxvk_d3d11_present_copy_srv_get(
          desc.bind_flags = VMSVGA3D_DXVK_D3D11_BIND_SHADER_RESOURCE;
 +        desc.misc_flags = VMSVGA3D_DXVK_D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
 +                          VMSVGA3D_DXVK_DXN_MISC_LINEAR_EXPORT;
  
-         result = create_texture2d(dxvk->d3d11_device, &desc, NULL,
-                                   &surface->d3d11_present_copy);
-@@ -14397,222 +14531,6 @@ static bool vmsvga3d_dxvk_screen_readback_copy_bgr32(
-     return true;
- }
+@@ -14399,218 +14533,2 @@ static bool vmsvga3d_dxvk_screen_readback_copy_bgr32(
  
 -VMSVGA3DDxvkScreenReadbackSubmitResult
 -vmsvga3d_dxvk_d3d11_screen_readback_submit(
@@ -1332,11 +1082,7 @@ index 45c9d54..86c16aa 100644
 -}
 -
  static VMSVGA3DDxvkScreenReadbackPollResult
- vmsvga3d_dxvk_d3d11_screen_readback_poll_internal(
-     VMSVGA3DDxvk *dxvk, VMSVGA3DDxvkSurface *surface, bool wait, void *data,
-@@ -15249,626 +15167,32 @@ vmsvga3d_dxvk_d3d11_screen_readback_poll_sequence(
-         rects, rect_capacity, rect_count, sequence, sequence_out, true);
- }
+@@ -15251,622 +15169,28 @@ vmsvga3d_dxvk_d3d11_screen_readback_poll_sequence(
  
 -#if defined(CONFIG_LINUX) && defined(__ELF__)
 -static bool vmsvga3d_dxvk_screen_readback_slot_is_full_frame(
@@ -1978,20 +1724,12 @@ index 45c9d54..86c16aa 100644
 +            &create_render_target, sizeof(create_render_target))) {
 +        return false;
      }
- 
-     result = create_render_target(
-@@ -16228,7 +15552,7 @@ bool vmsvga3d_dxvk_clear(
-     /* The normal draw path already keeps the native render-target and
-      * depth/stencil bindings cached.  When those cached bindings exactly match
+@@ -16230,3 +15554,3 @@ bool vmsvga3d_dxvk_clear(
       * this clear, avoid querying and rebinding the full target set.  The old
 -     * path still called SetRenderTarget(0), however, and DXVK 2.7.1 resets both
 +     * path still called SetRenderTarget(0), however, and DXVK resets both
       * viewport and scissor to RT0 before its same-target early return.  Rebind
-      * the already-current native RT0 once to preserve those semantics
-      * without disturbing the other MRT/depth bindings. */
-@@ -17564,3 +16888,184 @@ bool vmsvga3d_dxvk_draw_indexed_primitive(
-     return false;
- #endif
+@@ -17566 +16890,182 @@ bool vmsvga3d_dxvk_draw_indexed_primitive(
  }
 +
 +/* Match swapchain channel order to the guest target before the raw copy. */
@@ -2178,35 +1916,24 @@ diff --git a/hw/display/vmware_vga_dxvk_wsi.c b/hw/display/vmware_vga_dxvk_wsi.c
 index 7715b75..535c297 100644
 --- a/hw/display/vmware_vga_dxvk_wsi.c
 +++ b/hw/display/vmware_vga_dxvk_wsi.c
-@@ -33,6 +33,10 @@ struct vmsvga3d_dxvk_wsi_s {
-     uint32_t magic;
-     uint32_t width;
+@@ -35,2 +35,6 @@ struct vmsvga3d_dxvk_wsi_s {
      uint32_t height;
 +    /* Host X window used for a real Vulkan present surface.  When unset the
 +     * shim keeps the original headless (offscreen) surface. */
 +    void *xdisplay;
 +    uint64_t xid;
  };
- 
- #define VMSVGA3D_DXVK_WSI_MAGIC 0x56575349u
-@@ -63,11 +67,13 @@ struct vmsvga3d_dxvk_wsi_s {
- #define VMSVGA3D_DXVK_SDL_SONAME "libSDL2-2.0.so.0"
- #define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so.1"
+@@ -65,2 +69,3 @@ struct vmsvga3d_dxvk_wsi_s {
  #define VMSVGA3D_DXVK_VK_KHR_SURFACE "VK_KHR_surface"
 +#define VMSVGA3D_DXVK_VK_KHR_XLIB_SURFACE "VK_KHR_xlib_surface"
  #define VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE "VK_EXT_headless_surface"
- #define VMSVGA3D_DXVK_VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT \
-   1000256000u
+@@ -69,3 +74,4 @@ struct vmsvga3d_dxvk_wsi_s {
  #define VMSVGA3D_DXVK_SDL_PIXELFORMAT_32BPP 0x10002004u
 -#define VMSVGA3D_DXVK_REFRESH_RATE 60
 +/* No fixed refresh rate: leave pacing to DXVK's FIFO/vsync. */
 +#define VMSVGA3D_DXVK_REFRESH_RATE 0
  
- #if UINTPTR_MAX == UINT64_MAX
- typedef Elf64_Ehdr VMSVGA3DElfEhdr;
-@@ -166,6 +172,20 @@ typedef VMSVGA3DDxvkVkResult (*VMSVGA3DDxvkVkCreateHeadlessSurface)(
-     const VMSVGA3DDxvkVkHeadlessSurfaceCreateInfo *create_info,
-     const void *allocator, VMSVGA3DDxvkVkSurface *surface);
+@@ -168,2 +174,16 @@ typedef VMSVGA3DDxvkVkResult (*VMSVGA3DDxvkVkCreateHeadlessSurface)(
  
 +/* VK_KHR_xlib_surface (Vulkan spec layout; sType is
 + * VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR = 1000247004). */
@@ -2223,11 +1950,7 @@ index 7715b75..535c297 100644
 +    const void *allocator, VMSVGA3DDxvkVkSurface *surface);
 +
  typedef struct vmsvga3d_dxvk_wsi_symbol_s {
-     const char *name;
-     void (*function)(void);
-@@ -175,6 +195,203 @@ static GMutex vmsvga3d_dxvk_wsi_lock;
- static void *vmsvga3d_dxvk_wsi_shim;
- static void *vmsvga3d_dxvk_wsi_vulkan;
+@@ -177,2 +197,199 @@ static void *vmsvga3d_dxvk_wsi_vulkan;
  static VMSVGA3DDxvkVkGetInstanceProcAddr vmsvga3d_dxvk_vk_get_proc_addr;
 +/* Set from the GTK UI; copied into each WSI at creation. */
 +static void *vmsvga3d_dxvk_wsi_host_display;
@@ -2427,25 +2150,16 @@ index 7715b75..535c297 100644
 +           ? "xlib" : "headless";
 +}
  static unsigned int vmsvga3d_dxvk_wsi_users;
- static uint32_t vmsvga3d_dxvk_display_width = VMSVGA3D_DXVK_DEFAULT_WIDTH;
- static uint32_t vmsvga3d_dxvk_display_height = VMSVGA3D_DXVK_DEFAULT_HEIGHT;
-@@ -404,6 +621,7 @@ static int vmsvga3d_dxvk_sdl_vulkan_get_instance_extensions(
-     static const char *extensions[] = {
-         VMSVGA3D_DXVK_VK_KHR_SURFACE,
+@@ -406,2 +623,3 @@ static int vmsvga3d_dxvk_sdl_vulkan_get_instance_extensions(
          VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE,
 +        VMSVGA3D_DXVK_VK_KHR_XLIB_SURFACE,
      };
- 
-     const unsigned int extension_count = G_N_ELEMENTS(extensions);
-@@ -435,18 +653,32 @@ static int vmsvga3d_dxvk_sdl_vulkan_create_surface(
-     void *window, VMSVGA3DDxvkVkInstance instance,
-     VMSVGA3DDxvkVkSurface *surface)
+@@ -437,3 +655,3 @@ static int vmsvga3d_dxvk_sdl_vulkan_create_surface(
  {
 -    VMSVGA3DDxvkVkHeadlessSurfaceCreateInfo create_info = {
 +    VMSVGA3DDxvkVkHeadlessSurfaceCreateInfo headless_info = {
          .sType = VMSVGA3D_DXVK_VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT,
-         .pNext = NULL,
-         .flags = 0,
+@@ -442,5 +660,19 @@ static int vmsvga3d_dxvk_sdl_vulkan_create_surface(
      };
 -    VMSVGA3DDxvkVkCreateHeadlessSurface create_surface = NULL;
 +    VMSVGA3DDxvkVkXlibSurfaceCreateInfo xlib_info = {
@@ -2466,16 +2180,12 @@ index 7715b75..535c297 100644
 +    xid = vmsvga3d_dxvk_wsi_host_xid;
 +    g_mutex_unlock(&vmsvga3d_dxvk_wsi_lock);
  
-     if (!vmsvga3d_dxvk_wsi_valid_window(window) || instance == NULL ||
+@@ -448,3 +680,3 @@ static int vmsvga3d_dxvk_sdl_vulkan_create_surface(
          surface == NULL) {
 -        vmsvga3d_dxvk_wsi_set_error("invalid headless Vulkan surface request");
 +        vmsvga3d_dxvk_wsi_set_error("invalid Vulkan surface request");
          return 0;
-     }
- 
-@@ -455,16 +687,42 @@ static int vmsvga3d_dxvk_sdl_vulkan_create_surface(
-         return 0;
-     }
+@@ -457,2 +689,28 @@ static int vmsvga3d_dxvk_sdl_vulkan_create_surface(
  
 +    /* A real host window is the only way DXVK can present to the screen.
 +     * Fall back to the original headless surface when the UI has not supplied
@@ -2504,24 +2214,19 @@ index 7715b75..535c297 100644
 +    }
 +
      create_surface_ptr = vmsvga3d_dxvk_vk_get_proc_addr(
-         instance, "vkCreateHeadlessSurfaceEXT");
+@@ -460,4 +718,4 @@ static int vmsvga3d_dxvk_sdl_vulkan_create_surface(
  
 -    memcpy(&create_surface, &create_surface_ptr, sizeof(create_surface));
 -    if (create_surface == NULL) {
 +    memcpy(&create_headless, &create_surface_ptr, sizeof(create_headless));
 +    if (create_headless == NULL) {
          vmsvga3d_dxvk_wsi_set_error("Vulkan device has no VK_EXT_headless_surface");
-         return 0;
-     }
+@@ -466,3 +724,3 @@ static int vmsvga3d_dxvk_sdl_vulkan_create_surface(
  
 -    result = create_surface(instance, &create_info, NULL, surface);
 +    result = create_headless(instance, &headless_info, NULL, surface);
      if (result != 0) {
-         vmsvga3d_dxvk_wsi_set_error("vkCreateHeadlessSurfaceEXT failed");
-         return 0;
-@@ -775,6 +1033,20 @@ VMSVGA3DDxvkWsi *vmsvga3d_dxvk_wsi_create(uint32_t width, uint32_t height,
-     }
- 
+@@ -777,2 +1035,16 @@ VMSVGA3DDxvkWsi *vmsvga3d_dxvk_wsi_create(uint32_t width, uint32_t height,
      wsi->magic = VMSVGA3D_DXVK_WSI_MAGIC;
 +    g_mutex_lock(&vmsvga3d_dxvk_wsi_lock);
 +    wsi->xdisplay = vmsvga3d_dxvk_wsi_host_display;
@@ -2538,15 +2243,11 @@ index 7715b75..535c297 100644
 +    }
 +    g_mutex_unlock(&vmsvga3d_dxvk_wsi_lock);
      vmsvga3d_dxvk_wsi_resize(wsi, width, height);
- 
-     return wsi;
 diff --git a/hw/i386/vmport-vmvga.h b/hw/i386/vmport-vmvga.h
 index d2149c8..2d05d87 100644
 --- a/hw/i386/vmport-vmvga.h
 +++ b/hw/i386/vmport-vmvga.h
-@@ -7,4 +7,8 @@ typedef bool VMPortSVGACapabilityFunc(void *opaque, uint32_t type,
- bool vmport_register_svga_capability_provider(
-     VMPortSVGACapabilityFunc *func, void *opaque);
+@@ -9,2 +9,6 @@ bool vmport_register_svga_capability_provider(
  
 +/* Queue a host-initiated message for the guest's next RECVSIZE poll. */
 +bool vmport_guestrpc_send_to_guest(const char *msg);
@@ -2557,43 +2258,25 @@ diff --git a/hw/i386/vmport.c b/hw/i386/vmport.c
 index 068a0c2..01569a1 100644
 --- a/hw/i386/vmport.c
 +++ b/hw/i386/vmport.c
-@@ -76,6 +76,7 @@
- /* Low-bandwidth VMware GuestRPC protocol used by RPCI. */
- #define VMPORT_GUESTRPC_CMD_MESSAGE    ((VMPortCommand)30)
+@@ -78,2 +78,3 @@
  #define VMPORT_GUESTRPC_PROTOCOL       0x49435052 /* "RPCI" */
 +#define VMPORT_GUESTRPC_PROTO_TCLO     0x4F4C4354 /* "TCLO" */
  #define VMPORT_GUESTRPC_COOKIE_FLAG    0x80000000
- #define VMPORT_GUESTRPC_MAX_CHANNELS   128
- #define VMPORT_GUESTRPC_MAX_MESSAGE    (64 * 1024)
-@@ -100,6 +101,7 @@ typedef enum VMPortGuestRPCType {
- typedef struct VMPortGuestRPCChannelState {
-     bool open;
+@@ -102,2 +103,3 @@ typedef struct VMPortGuestRPCChannelState {
      bool uses_cookie;
 +    bool tclo;
      uint32_t cookie;
-     int64_t last_activity;
-     uint32_t request_size;
-@@ -161,6 +163,9 @@ struct VMPortState {
-     VMPortGuestRPCChannel guestrpc[VMPORT_GUESTRPC_MAX_CHANNELS];
-     VMPortGuestRPCRuntimeState guestrpc_runtime;
+@@ -163,2 +165,5 @@ struct VMPortState {
      GHashTable *guestinfo;
 +    /* Host-initiated messages awaiting guest pickup. */
 +    char *pending_guestmsg;
 +    char *pending_tclo_msg;
  };
- 
- static VMPortState *port_state;
-@@ -281,6 +286,7 @@ static uint32_t vmport_guestrpc_status(X86CPU *cpu, uint16_t status)
- 
- static void vmport_guestrpc_reset_channel(VMPortGuestRPCChannel *channel)
+@@ -283,2 +288,3 @@ static void vmport_guestrpc_reset_channel(VMPortGuestRPCChannel *channel)
  {
 +    channel->state.tclo = false;
      g_free(channel->request);
-     g_free(channel->reply);
- 
-@@ -371,7 +377,15 @@ static bool vmport_guestrpc_debug_enabled(VMPortState *s)
-     return s->guestrpc_runtime.debug_enabled;
- }
+@@ -373,3 +379,11 @@ static bool vmport_guestrpc_debug_enabled(VMPortState *s)
  
 -static const bool vmport_guestrpc_trace_rpc = true;
 +static bool vmport_guestrpc_trace_rpc_enabled(void)
@@ -2606,29 +2289,17 @@ index 068a0c2..01569a1 100644
 +    return enabled != 0;
 +}
  
- static GString *vmport_guestrpc_format_line(const char *prefix,
-                                              const uint8_t *message,
-@@ -424,7 +438,7 @@ static void vmport_guestrpc_print_log(VMPortState *s,
- static void vmport_guestrpc_print_rpc(VMPortState *s,
-                                         const uint8_t *message, size_t size)
+@@ -426,3 +440,3 @@ static void vmport_guestrpc_print_rpc(VMPortState *s,
  {
 -    if (!vmport_guestrpc_trace_rpc || !vmport_guestrpc_debug_enabled(s)) {
 +    if (!vmport_guestrpc_trace_rpc_enabled() || !vmport_guestrpc_debug_enabled(s)) {
          return;
-     }
- 
-@@ -439,7 +453,7 @@ static void vmport_guestrpc_print_rpc(VMPortState *s,
- static void vmport_guestrpc_print_reply(VMPortState *s,
-                                           const char *reply, size_t size)
+@@ -441,3 +455,3 @@ static void vmport_guestrpc_print_reply(VMPortState *s,
  {
 -    if (!vmport_guestrpc_trace_rpc || !vmport_guestrpc_debug_enabled(s)) {
 +    if (!vmport_guestrpc_trace_rpc_enabled() || !vmport_guestrpc_debug_enabled(s)) {
          return;
-     }
- 
-@@ -460,6 +474,41 @@ static void vmport_guestrpc_set_reply(VMPortGuestRPCChannel *channel,
-     channel->state.reply_pos = 0;
- }
+@@ -462,2 +476,37 @@ static void vmport_guestrpc_set_reply(VMPortGuestRPCChannel *channel,
  
 +static bool vmport_guestrpc_send_to_proto(const char *msg, bool tclo);
 +
@@ -2666,11 +2337,7 @@ index 068a0c2..01569a1 100644
 +}
 +
  static const char *vmport_guestrpc_guestinfo_override(const char *key)
- {
-     if (vmport_guestrpc_enable_vm3d_logging) {
-@@ -503,6 +552,12 @@ static void vmport_guestrpc_finish_request(VMPortState *s,
-                                   channel->state.request_size);
-     }
+@@ -505,2 +554,8 @@ static void vmport_guestrpc_finish_request(VMPortState *s,
  
 +    /* TCLO traffic is the guest's reply to our events; consume it. */
 +    if (channel->state.tclo) {
@@ -2679,11 +2346,7 @@ index 068a0c2..01569a1 100644
 +    }
 +
      if (g_str_has_prefix(request, info_get_prefix)) {
-         key = request + sizeof(info_get_prefix) - 1;
-         if (g_str_has_prefix(key, "guestinfo.")) {
-@@ -548,6 +603,14 @@ static void vmport_guestrpc_finish_request(VMPortState *s,
-         vmport_guestrpc_set_reply(channel, g_strdup("0 Unknown command"));
-     }
+@@ -550,2 +605,10 @@ static void vmport_guestrpc_finish_request(VMPortState *s,
  
 +    /* The tools client never polls an idle channel, so deliver a queued
 +     * host message in place of the reply to its next request.  The
@@ -2694,36 +2357,23 @@ index 068a0c2..01569a1 100644
 +    }
 +
      if (!g_str_has_prefix(request, "log ")) {
-         vmport_guestrpc_print_reply(s, channel->reply,
-                                     channel->state.reply_size);
-@@ -583,7 +646,9 @@ static uint32_t vmport_cmd_message(void *opaque, uint32_t addr)
- 
-         value = env->regs[R_EBX];
+@@ -585,3 +648,5 @@ static uint32_t vmport_cmd_message(void *opaque, uint32_t addr)
          if ((value & ~VMPORT_GUESTRPC_COOKIE_FLAG) !=
 -            VMPORT_GUESTRPC_PROTOCOL) {
 +                VMPORT_GUESTRPC_PROTOCOL &&
 +            (value & ~VMPORT_GUESTRPC_COOKIE_FLAG) !=
 +                VMPORT_GUESTRPC_PROTO_TCLO) {
              return vmport_guestrpc_status(cpu, 0);
-         }
- 
-@@ -592,6 +657,8 @@ static uint32_t vmport_cmd_message(void *opaque, uint32_t addr)
-                 channel = &s->guestrpc[i];
-                 vmport_guestrpc_reset_channel(channel);
+@@ -594,2 +659,4 @@ static uint32_t vmport_cmd_message(void *opaque, uint32_t addr)
                  channel->state.open = true;
 +                channel->state.tclo = (value & ~VMPORT_GUESTRPC_COOKIE_FLAG) ==
 +                                      VMPORT_GUESTRPC_PROTO_TCLO;
                  channel->state.uses_cookie =
-                     !!(value & VMPORT_GUESTRPC_COOKIE_FLAG);
-                 channel->state.last_activity = now;
-@@ -660,11 +727,23 @@ static uint32_t vmport_cmd_message(void *opaque, uint32_t addr)
-         return vmport_guestrpc_status(cpu, VMPORT_GUESTRPC_SUCCESS);
- 
+@@ -662,3 +729,2 @@ static uint32_t vmport_cmd_message(void *opaque, uint32_t addr)
      case VMPORT_GUESTRPC_RECVSIZE:
 -
          channel = vmport_guestrpc_channel(s, id, cookie, now);
-         if (!channel) {
-             return vmport_guestrpc_status(cpu, 0);
+@@ -667,2 +733,15 @@ static uint32_t vmport_cmd_message(void *opaque, uint32_t addr)
          }
 +        /* Deliver a queued host message; TCLO data is a full C string. */
 +        if (!channel->reply) {
@@ -2739,11 +2389,7 @@ index 068a0c2..01569a1 100644
 +            }
 +        }
          if (!channel->reply) {
-             return vmport_guestrpc_status(cpu, VMPORT_GUESTRPC_SUCCESS);
-         }
-@@ -691,6 +770,13 @@ static uint32_t vmport_cmd_message(void *opaque, uint32_t addr)
-             value |= (uint32_t)(uint8_t)channel->reply[channel->state.reply_pos++]
-                      << (i * 8);
+@@ -693,2 +772,9 @@ static uint32_t vmport_cmd_message(void *opaque, uint32_t addr)
          }
 +        /* One-shot: free the reply once fully read. */
 +        if (channel->state.reply_pos >= channel->state.reply_size) {
@@ -2753,41 +2399,26 @@ index 068a0c2..01569a1 100644
 +            channel->state.reply_pos = 0;
 +        }
          env->regs[R_EBX] = value;
-         env->regs[R_EDX] = (uint32_t)((env->regs[R_EDX] & 0xffff) |
-                                       (VMPORT_GUESTRPC_SENDPAYLOAD << 16));
 diff --git a/include/ui/gtk.h b/include/ui/gtk.h
-index 84ae42c..6e3de85 100644
+index 0922015..67d3565 100644
 --- a/include/ui/gtk.h
 +++ b/include/ui/gtk.h
-@@ -49,6 +49,13 @@ typedef struct VirtualGfxConsole {
-     uint64_t xid;
-     /* The guest is scanning out a blob dma-buf through the Vulkan presenter. */
-     bool direct_dmabuf;
-+    uint32_t direct_width;
-+    uint32_t direct_height;
-+    uint32_t direct_stride;
+@@ -54,2 +54,6 @@ typedef struct VirtualGfxConsole {
+     uint32_t direct_stride;
 +    bool dxvk_checked;
 +    bool dxvk_is_vmvga;
 +    uint64_t dxvk_xid;
 +    Display *dxvk_display;
  #if defined(CONFIG_OPENGL)
-     QemuGLShader *gls;
-     EGLContext ectx;
-@@ -183,6 +190,7 @@ void gd_egl_switch(DisplayChangeListener *dcl,
- QEMUGLContext gd_egl_create_context(DisplayGLCtx *dgc,
-                                     QEMUGLParams *params);
+@@ -189,2 +193,3 @@ QEMUGLContext gd_egl_create_context(DisplayGLCtx *dgc,
  void gd_egl_scanout_disable(DisplayChangeListener *dcl);
 +void gd_set_dxvk_host_window(VirtualConsole *vc);
  void gd_egl_scanout_texture(DisplayChangeListener *dcl,
-                             uint32_t backing_id,
-                             bool backing_y_0_top,
 diff --git a/system/physmem.c b/system/physmem.c
-index b83c014..f6516c9 100644
+index a7300bb..7e4cbbb 100644
 --- a/system/physmem.c
 +++ b/system/physmem.c
-@@ -4416,9 +4416,16 @@ int ram_block_discard_shared_range(RAMBlock *rb, uint64_t offset, size_t length)
-             }
-             if (ret) {
+@@ -4242,5 +4242,12 @@ int ram_block_discard_shared_range(RAMBlock *rb, uint64_t offset, size_t length)
                  ret = -errno;
 -                error_report("%s: Failed to discard range "
 -                             "%s:%" PRIx64 " +%zx (%d)",
@@ -2803,53 +2434,93 @@ index b83c014..f6516c9 100644
 +                                 __func__, rb->idstr, offset, length, ret);
 +                }
                  goto err;
-             }
- #else
 diff --git a/ui/console-gl.c b/ui/console-gl.c
 index d4b9017..82ac149 100644
 --- a/ui/console-gl.c
 +++ b/ui/console-gl.c
-@@ -71,12 +71,12 @@ void surface_gl_create_texture(QemuGLShader *gls,
-     GLenum gltype;
- 
+@@ -73,5 +73,3 @@ void surface_gl_create_texture(QemuGLShader *gls,
      assert(gls);
 -    assert(QEMU_IS_ALIGNED(surface_stride(surface), surface_bytes_per_pixel(surface)));
 -
 -    if (surface->texture) {
 +    if (!surface || !surface->image || surface->texture) {
          return;
-     }
+@@ -79,2 +77,4 @@ void surface_gl_create_texture(QemuGLShader *gls,
  
 +    assert(QEMU_IS_ALIGNED(surface_stride(surface), surface_bytes_per_pixel(surface)));
 +
      assert(map_format(surface_format(surface), &glformat, &gltype));
-     glGenTextures(1, &surface->texture);
-     glEnable(GL_TEXTURE_2D);
-@@ -154,6 +154,9 @@ void surface_gl_update_texture(QemuGLShader *gls,
-     GLenum gltype;
- 
+@@ -156,2 +156,5 @@ void surface_gl_update_texture(QemuGLShader *gls,
      assert(gls);
 +    if (!surface || !surface->image) {
 +        return;
 +    }
      assert(map_format(surface_format(surface), &glformat, &gltype));
- 
-     if (surface->texture) {
 diff --git a/ui/gtk-egl.c b/ui/gtk-egl.c
-index f3e3c52..2e60f85 100644
+index 73563d2..d236ae2 100644
 --- a/ui/gtk-egl.c
 +++ b/ui/gtk-egl.c
-@@ -23,8 +23,60 @@
- #include "ui/shader.h"
- 
- #include "system/system.h"
+@@ -26,2 +26,8 @@
+ #include <vmm_gtk.h>
 +#define VMVGA_UI_TRACE(fmt, ...) do { \
 +    if (g_getenv("VMVGA_UI_TRACE")) { \
 +        fprintf(stderr, "VMVGA-UI " fmt "\n", ##__VA_ARGS__); \
 +    } \
 +} while (0)
 +#include "hw/display/include/vmware_vga_dxvk_wsi.h"
- #include <reims_vgpu.h>
+ 
+@@ -157,2 +163,5 @@ void gd_egl_draw(VirtualConsole *vc)
+ 
++    if (vmsvga3d_dxvk_wsi_is_presenting()) {
++        return;
++    }
+     if (vc->gfx.direct_dmabuf) {
+@@ -225,2 +234,6 @@ void gd_egl_update(DisplayChangeListener *dcl,
+     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
++    VMVGA_UI_TRACE("update direct=%d", vc->gfx.direct_dmabuf);
++    if (vmsvga3d_dxvk_wsi_is_presenting()) {
++        return;
++    }
+ 
+@@ -241,3 +254,9 @@ void gd_egl_refresh(DisplayChangeListener *dcl)
+     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
++    VMVGA_UI_TRACE("refresh direct=%d", vc->gfx.direct_dmabuf);
+ 
++    /* Keep the DXVK WSI pointed at the live X window. */
++    gd_set_dxvk_host_window(vc);
++    if (vmsvga3d_dxvk_wsi_is_presenting()) {
++        return;
++    }
+     if (vc->gfx.direct_dmabuf) {
+@@ -291,2 +310,7 @@ void gd_egl_switch(DisplayChangeListener *dcl,
+ 
++    VMVGA_UI_TRACE("switch %dx%d direct=%d",
++                   surface ? surface_width(surface) : 0,
++                   surface ? surface_height(surface) : 0,
++                   vc->gfx.direct_dmabuf);
++
+     trace_gd_switch(vc->label, surface_width(surface), surface_height(surface));
+@@ -326,2 +350,3 @@ void gd_egl_scanout_disable(DisplayChangeListener *dcl)
+     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
++    VMVGA_UI_TRACE("disable direct=%d", vc->gfx.direct_dmabuf);
+ 
+@@ -347,2 +372,3 @@ void gd_egl_scanout_texture(DisplayChangeListener *dcl,
+     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
++    VMVGA_UI_TRACE("scanout-texture direct=%d", vc->gfx.direct_dmabuf);
+ 
+@@ -504,2 +530,3 @@ EGLSyncKHR gd_egl_scanout_flush(DisplayChangeListener *dcl,
+     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
++    VMVGA_UI_TRACE("scanout-flush direct=%d", vc->gfx.direct_dmabuf);
+     EGLSyncKHR sync = EGL_NO_SYNC_KHR;
+@@ -581,3 +608,7 @@ void gd_egl_flush(DisplayChangeListener *dcl,
+     GtkWidget *area = vc->gfx.drawing_area;
++    VMVGA_UI_TRACE("flush direct=%d", vc->gfx.direct_dmabuf);
+ 
++    if (vmsvga3d_dxvk_wsi_is_presenting()) {
++        return;
++    }
+     if (vc->gfx.direct_dmabuf) {
+@@ -595,2 +626,48 @@ void gd_egl_flush(DisplayChangeListener *dcl,
  
 +/* Point the DXVK WSI at the live GTK X window. */
 +static bool gd_egl_is_vmvga(VirtualConsole *vc)
@@ -2897,139 +2568,16 @@ index f3e3c52..2e60f85 100644
 +    }
 +}
 +
- /*  the device's Vulkan presenter draws this console's widget directly.
-  * QEMU's EGL console would otherwise read the display back into a surface and
-  * paint it over the presenter: slow (a full GPU readback per refresh) and the
-@@ -205,6 +257,10 @@ static bool gd_focused_visible(VirtualConsole *vc)
- void gd_egl_draw(VirtualConsole *vc)
- {
-     GdkWindow *window;
-+
-+    if (vmsvga3d_dxvk_wsi_is_presenting()) {
-+        return;
-+    }
- #ifdef CONFIG_GBM
-     QemuDmaBuf *dmabuf = vc->gfx.guest_fb.dmabuf;
-     EGLSyncKHR sync;
-@@ -281,7 +337,11 @@ void gd_egl_update(DisplayChangeListener *dcl,
-                    int x, int y, int w, int h)
- {
-     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
-+    VMVGA_UI_TRACE("update direct=%d", vc->gfx.direct_dmabuf);
- 
-+    if (vmsvga3d_dxvk_wsi_is_presenting()) {
-+        return;
-+    }
-     if (gd_egl_is_reims(vc)) {
-         return;
-     }
-@@ -301,6 +361,13 @@ void gd_egl_update(DisplayChangeListener *dcl,
- void gd_egl_refresh(DisplayChangeListener *dcl)
- {
-     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
-+    VMVGA_UI_TRACE("refresh direct=%d", vc->gfx.direct_dmabuf);
-+
-+    /* Keep the DXVK WSI pointed at the live X window. */
-+    gd_set_dxvk_host_window(vc);
-+    if (vmsvga3d_dxvk_wsi_is_presenting()) {
-+        return;
-+    }
- 
-     if (gd_egl_is_reims(vc)) {
-         return;
-@@ -354,6 +421,11 @@ void gd_egl_switch(DisplayChangeListener *dcl,
-     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
-     bool resized = true;
- 
-+    VMVGA_UI_TRACE("switch %dx%d direct=%d",
-+                   surface ? surface_width(surface) : 0,
-+                   surface ? surface_height(surface) : 0,
-+                   vc->gfx.direct_dmabuf);
-+
-     trace_gd_switch(vc->label, surface_width(surface), surface_height(surface));
- 
-     if (vc->gfx.ds &&
-@@ -390,10 +462,14 @@ void gd_egl_scanout_disable(DisplayChangeListener *dcl)
- {
-     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
- 
-+    VMVGA_UI_TRACE("disable direct=%d", vc->gfx.direct_dmabuf);
-     if (vc->gfx.direct_dmabuf) {
-         vmm_gtk_dmabuf_release();
-         vc->gfx.direct_dmabuf = false;
-     }
-+    vc->gfx.direct_width = 0;
-+    vc->gfx.direct_height = 0;
-+    vc->gfx.direct_stride = 0;
-     vc->gfx.w = 0;
-     vc->gfx.h = 0;
-     gtk_egl_set_scanout_mode(vc, false);
-@@ -407,6 +483,7 @@ void gd_egl_scanout_texture(DisplayChangeListener *dcl,
-                             void *d3d_tex2d)
- {
-     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
-+    VMVGA_UI_TRACE("scanout-texture direct=%d", vc->gfx.direct_dmabuf);
- 
-     vc->gfx.direct_dmabuf = false;
-     vc->gfx.x = x;
-@@ -477,12 +554,20 @@ void gd_egl_scanout_dmabuf(DisplayChangeListener *dcl,
-             }
-             int fd = dup(fds[0]);
-             uint32_t rc = fd >= 0 ? vmm_gtk_dmabuf_update(fd, w, h, strides[0], offsets[0]) : 1;
-+            VMVGA_UI_TRACE("dmabuf update rc=%u %ux%u", rc, w, h);
-             if (rc != 0) {
-                 fd = dup(fds[0]);
-                 rc = fd >= 0 ? vmm_gtk_dmabuf_install(fd, xdisplay, xid, w, h,
-                                                      strides[0], offsets[0]) : 1;
-+                VMVGA_UI_TRACE("dmabuf install rc=%u", rc);
-             }
-             vc->gfx.direct_dmabuf = (rc == 0);
-+            if (vc->gfx.direct_dmabuf) {
-+                vc->gfx.direct_width = w;
-+                vc->gfx.direct_height = h;
-+                vc->gfx.direct_stride = strides[0];
-+            }
-+            VMVGA_UI_TRACE("dmabuf direct=%d", vc->gfx.direct_dmabuf);
-         }
-         return;
-     }
-@@ -554,6 +639,7 @@ EGLSyncKHR gd_egl_scanout_flush(DisplayChangeListener *dcl,
-                                 uint32_t w, uint32_t h)
- {
-     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
-+    VMVGA_UI_TRACE("scanout-flush direct=%d", vc->gfx.direct_dmabuf);
-     EGLSyncKHR sync = EGL_NO_SYNC_KHR;
-     GdkWindow *window;
-     int px_offset, py_offset;
-@@ -630,8 +716,13 @@ void gd_egl_flush(DisplayChangeListener *dcl,
-                   uint32_t x, uint32_t y, uint32_t w, uint32_t h)
- {
-     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
-+    VMVGA_UI_TRACE("flush direct=%d", vc->gfx.direct_dmabuf);
-     GtkWidget *area = vc->gfx.drawing_area;
- 
-+    if (vmsvga3d_dxvk_wsi_is_presenting()) {
-+        return;
-+    }
-+
-     if (gd_egl_is_reims(vc)) {
-         return;
-     }
+ void gtk_egl_init(DisplayGLMode mode)
 diff --git a/ui/gtk.c b/ui/gtk.c
-index aed3868..a003e37 100644
+index 5c030c7..e0245c8 100644
 --- a/ui/gtk.c
 +++ b/ui/gtk.c
-@@ -44,6 +44,7 @@
- #include "ui/gtk.h"
- #include <reims_vgpu.h>
- #include "hw/pci/pci_device.h"
+@@ -64,2 +64,3 @@
+ #include "qom/object.h"
 +#include "hw/display/include/vmware_vga_dxvk_wsi.h"
- 
- /* The reims-graphics-pci state struct is private to its .c file.  Ask it for
-  * the device handle instead of duplicating its layout here: a placeholder
-@@ -430,6 +431,12 @@ static void gd_update(DisplayChangeListener *dcl,
-     int ww_surface, wh_surface;
-     int ww_widget, wh_widget;
+ #include <vmm_gtk.h>
+@@ -430,2 +431,8 @@ static void gd_update(DisplayChangeListener *dcl,
  
 +    /* Skip GTK paint while the vmvga swapchain presents. */
 +    gd_set_dxvk_host_window(vc);
@@ -3038,72 +2586,35 @@ index aed3868..a003e37 100644
 +    }
 +
      trace_gd_update(vc->label, fbx, fby, fbw, fbh);
- 
-     if (!gtk_widget_get_realized(vc->gfx.drawing_area)) {
-@@ -975,6 +982,9 @@ void gd_update_scale(VirtualConsole *vc, int ww, int wh, int fbw, int fbh)
- 
- static gboolean gd_draw_event(GtkWidget *widget, cairo_t *cr, void *opaque)
+@@ -963,2 +970,5 @@ static gboolean gd_draw_event(GtkWidget *widget, cairo_t *cr, void *opaque)
  {
 +    if (vmsvga3d_dxvk_wsi_is_presenting()) {
 +        return FALSE;
 +    }
      VirtualConsole *vc = opaque;
-     GtkDisplayState *s = vc->s;
-     int wx_offset, wy_offset;
-@@ -1094,8 +1104,15 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
-         return TRUE;
-     }
+@@ -1056,3 +1066,8 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
  
--    ww_surface = surface_width(vc->gfx.ds) * vc->gfx.scale_x;
--    wh_surface = surface_height(vc->gfx.ds) * vc->gfx.scale_y;
+-    if (gd_is_direct_dmabuf(vc)) {
 +    if (vmsvga3d_dxvk_wsi_is_presenting()) {
 +        uint32_t pw = 0, ph = 0;
 +        vmsvga3d_dxvk_wsi_get_size(&pw, &ph);
 +        ww_surface = pw;
 +        wh_surface = ph;
-+    } else {
-+        ww_surface = surface_width(vc->gfx.ds) * vc->gfx.scale_x;
-+        wh_surface = surface_height(vc->gfx.ds) * vc->gfx.scale_y;
-+    }
-     ww_widget = gtk_widget_get_allocated_width(widget);
-     wh_widget = gtk_widget_get_allocated_height(widget);
- 
-@@ -1117,22 +1134,29 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
-      * `motion` is reported in `widget` coordinates
-      * so translating it to the coordinates in `vc`.
++    } else if (gd_is_direct_dmabuf(vc)) {
+         ww_surface = vc->gfx.direct_width;
+@@ -1084,4 +1099,6 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
       */
--    fbx = (motion->x - wx_offset) / vc->gfx.scale_x;
--    fby = (motion->y - wy_offset) / vc->gfx.scale_y;
-+    double input_scale_x = vmsvga3d_dxvk_wsi_is_presenting()
-+                           ? 1.0 : vc->gfx.scale_x;
-+    double input_scale_y = vmsvga3d_dxvk_wsi_is_presenting()
-+                           ? 1.0 : vc->gfx.scale_y;
-+    fbx = (motion->x - wx_offset) / input_scale_x;
-+    fby = (motion->y - wy_offset) / input_scale_y;
+-    double input_scale_x = gd_is_direct_dmabuf(vc) ? 1.0 : vc->gfx.scale_x;
+-    double input_scale_y = gd_is_direct_dmabuf(vc) ? 1.0 : vc->gfx.scale_y;
++    double input_scale_x = (vmsvga3d_dxvk_wsi_is_presenting() ||
++                            gd_is_direct_dmabuf(vc)) ? 1.0 : vc->gfx.scale_x;
++    double input_scale_y = (vmsvga3d_dxvk_wsi_is_presenting() ||
++                            gd_is_direct_dmabuf(vc)) ? 1.0 : vc->gfx.scale_y;
+     fbx = (motion->x - wx_offset) / input_scale_x;
+@@ -1095,3 +1112,5 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
  
-     trace_gd_motion_event(ww_widget, wh_widget,
-                           gtk_widget_get_scale_factor(widget), fbx, fby);
- 
-     if (qemu_input_is_absolute(vc->gfx.dcl.con)) {
--        if (fbx < 0 || fby < 0 ||
--            fbx >= surface_width(vc->gfx.ds) ||
--            fby >= surface_height(vc->gfx.ds)) {
-+        uint32_t sw, sh;
+-        if (gd_is_direct_dmabuf(vc)) {
 +        if (vmsvga3d_dxvk_wsi_is_presenting()) {
 +            vmsvga3d_dxvk_wsi_get_size(&sw, &sh);
-+        } else {
-+            sw = surface_width(vc->gfx.ds);
-+            sh = surface_height(vc->gfx.ds);
-+        }
-+        if (fbx < 0 || fby < 0 || fbx >= (int)sw || fby >= (int)sh) {
-             return TRUE;
-         }
--        qemu_input_queue_abs(vc->gfx.dcl.con, INPUT_AXIS_X, fbx,
--                             0, surface_width(vc->gfx.ds));
--        qemu_input_queue_abs(vc->gfx.dcl.con, INPUT_AXIS_Y, fby,
--                             0, surface_height(vc->gfx.ds));
-+        qemu_input_queue_abs(vc->gfx.dcl.con, INPUT_AXIS_X, fbx, 0, sw);
-+        qemu_input_queue_abs(vc->gfx.dcl.con, INPUT_AXIS_Y, fby, 0, sh);
-         qemu_input_event_sync();
-     } else if (s->last_set && s->ptr_owner == vc) {
-         qemu_input_queue_rel(vc->gfx.dcl.con, INPUT_AXIS_X, fbx - s->last_x);
++        } else if (gd_is_direct_dmabuf(vc)) {
+             sw = vc->gfx.direct_width;

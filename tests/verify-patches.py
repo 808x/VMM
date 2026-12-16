@@ -22,8 +22,10 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATCH_DIR = os.path.join(ROOT, 'patches', 'qemu')
-OVERLAY = os.path.join(PATCH_DIR, '0003-vmvga.sh')
+OVERLAY = os.path.join(PATCH_DIR, '0002-vmvga.sh')
 OVERLAY_SRC = os.path.join(ROOT, 'src', 'vmvga')
+if not os.path.isdir(OVERLAY_SRC):
+    OVERLAY_SRC = os.path.join(ROOT, 'archive', 'src', 'vmvga')
 
 IGNORED = ('__pycache__', '.git', '.vmm-patched', 'scratch')
 

@@ -1,7 +1,8 @@
 # VMM_PAGE: qemu
 # VMM_FLAG: gtk-egl
-# VMM_NAME: Stale-frame and hidden-window guard
-# VMM_DESC: Re-present the last frame after window swaps and focus changes
+# VMM_NAME: GTK EGL lifecycle and swap guards
+# VMM_DESC: Force-clear stuck GL blocks, skip hidden-window swaps, re-blit on focus and allow a refresh-rate override
+# VMM_SECTION: Common
 # VMM_TICK: yes
 diff --git a/include/ui/gtk.h b/include/ui/gtk.h
 index 6b62e97..de736b4 100644

@@ -1,8 +1,9 @@
 # VMM_PAGE: qemu
-# VMM_FLAG: hid-trackpad
-# VMM_NAME: HID trackpad (PTP/Apple)
+# VMM_FLAG: usb-trackpad
+# VMM_NAME: USB trackpad (PTP/Apple)
 # VMM_DESC: Precision Touchpad (PTP) or Apple trackpad with multi-touch, evdev input, and a visible guest cursor
-# VMM_TICK: no
+# VMM_SECTION: Common
+# VMM_TICK: yes
 # VMM_DEPS: -
 # VMM_MODULES: patches/qemu/modules
 
@@ -10,47 +11,29 @@ diff --git a/hw/input/hid.c b/hw/input/hid.c
 index 0f28827..07acf75 100644
 --- a/hw/input/hid.c
 +++ b/hw/input/hid.c
-@@ -28,6 +28,7 @@
- #include "ui/input.h"
- #include "qemu/timer.h"
+@@ -30,2 +30,3 @@
  #include "hw/input/hid.h"
 +#include "hw/input/hid-trackpad.h"
  #include "migration/vmstate.h"
- #include "trace.h"
- 
-@@ -75,6 +76,10 @@ static const uint8_t hid_usage_keys[0x100] = {
- 
- bool hid_has_events(HIDState *hs)
+@@ -77,2 +78,6 @@ bool hid_has_events(HIDState *hs)
  {
 +    if (hs->kind == HID_TRACKPAD && hs->tp) {
 +        return hs->tp->pending || hs->tp->apple_frame_len > 0 ||
 +               hs->idle_pending;
 +    }
      return hs->n > 0 || hs->idle_pending;
- }
- 
-@@ -343,7 +348,7 @@ static inline int int_clamp(int val, int vmin, int vmax)
- 
- void hid_pointer_activate(HIDState *hs)
+@@ -345,3 +350,3 @@ void hid_pointer_activate(HIDState *hs)
  {
 -    if (!hs->ptr.mouse_grabbed) {
 +    if (!hs->ptr.mouse_grabbed && hs->s) {
          qemu_input_handler_activate(hs->s);
-         hs->ptr.mouse_grabbed = 1;
-     }
-@@ -490,6 +495,9 @@ void hid_reset(HIDState *hs)
-     case HID_TABLET:
-         memset(hs->ptr.queue, 0, sizeof(hs->ptr.queue));
+@@ -492,2 +497,5 @@ void hid_reset(HIDState *hs)
          break;
 +    case HID_TRACKPAD:
 +        hid_trackpad_reset(hs);
 +        break;
      }
-     hs->head = 0;
-     hs->n = 0;
-@@ -501,7 +509,12 @@ void hid_reset(HIDState *hs)
- 
- void hid_free(HIDState *hs)
+@@ -503,3 +511,8 @@ void hid_free(HIDState *hs)
  {
 -    qemu_input_handler_unregister(hs->s);
 +    if (hs->kind == HID_TRACKPAD) {
@@ -60,57 +43,42 @@ index 0f28827..07acf75 100644
 +        qemu_input_handler_unregister(hs->s);
 +    }
      hid_del_idle_timer(hs);
- }
- 
-@@ -540,6 +553,8 @@ void hid_init(HIDState *hs, int kind, HIDEventFunc event)
-     } else if (hs->kind == HID_TABLET) {
-         hs->s = qemu_input_handler_register((DeviceState *)hs,
+@@ -542,2 +555,4 @@ void hid_init(HIDState *hs, int kind, HIDEventFunc event)
                                              &hid_tablet_handler);
 +    } else if (hs->kind == HID_TRACKPAD) {
 +        hid_trackpad_init(hs);
      }
- }
- 
 diff --git a/hw/input/meson.build b/hw/input/meson.build
 index 90a2149..89fc110 100644
 --- a/hw/input/meson.build
 +++ b/hw/input/meson.build
-@@ -1,4 +1,4 @@
+@@ -1,2 +1,2 @@
 -system_ss.add(files('hid.c'))
 +system_ss.add(files('hid.c', 'hid-trackpad.c', 'hid-trackpad-evdev.c'))
  system_ss.add(when: 'CONFIG_ADB', if_true: files('adb.c', 'adb-mouse.c', 'adb-kbd.c'))
- system_ss.add(when: 'CONFIG_PCKBD', if_true: files('pckbd.c'))
- system_ss.add(when: 'CONFIG_PL050', if_true: files('pl050.c'))
 diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
 index f363449..574ae8d 100644
 --- a/hw/usb/dev-hid.c
 +++ b/hw/usb/dev-hid.c
-@@ -28,11 +28,15 @@
- #include "hw/usb/usb.h"
- #include "migration/vmstate.h"
+@@ -30,3 +30,6 @@
  #include "desc.h"
 +#include "hw/usb/dev-hid-trackpad.h"
  #include "qapi/error.h"
 +#include "qapi/visitor.h"
 +#include "qapi/qapi-builtin-type-infos.h"
  #include "qemu/module.h"
- #include "qemu/timer.h"
- #include "hw/input/hid.h"
+@@ -35,2 +38,3 @@
  #include "hw/usb/hid.h"
 +#include "hw/input/hid-trackpad.h"
  #include "hw/core/qdev-properties.h"
- #include "qom/object.h"
- 
-@@ -43,11 +47,28 @@ struct USBHIDState {
-     uint32_t usb_version;
-     char *display;
+@@ -45,2 +49,6 @@ struct USBHIDState {
      uint32_t head;
 +    char *model;
 +    char *trackpad;
 +    char *evdev;
 +    bool grab;
  };
- 
+@@ -48,4 +56,17 @@ struct USBHIDState {
  #define TYPE_USB_HID "usb-hid"
 +#define TYPE_USB_TRACKPAD "usb-trackpad"
  OBJECT_DECLARE_SIMPLE_TYPE(USBHIDState, USB_HID)
@@ -128,11 +96,7 @@ index f363449..574ae8d 100644
 +}
 +
  enum {
-     STR_MANUFACTURER = 1,
-     STR_PRODUCT_MOUSE,
-@@ -562,6 +583,14 @@ static void usb_hid_changed(HIDState *hs)
- {
-     USBHIDState *us = container_of(hs, USBHIDState, hid);
+@@ -564,2 +585,10 @@ static void usb_hid_changed(HIDState *hs)
  
 +    if (hs->kind == HID_TRACKPAD && usb_hid_is_apple(us)) {
 +        USBEndpoint *ep = usb_ep_get(&us->dev, USB_TOKEN_IN, 3);
@@ -143,11 +107,7 @@ index f363449..574ae8d 100644
 +        return;
 +    }
      usb_wakeup(us->intr, 0);
- }
- 
-@@ -601,6 +630,17 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
-                 memcpy(data, qemu_keyboard_hid_report_descriptor,
-                        sizeof(qemu_keyboard_hid_report_descriptor));
+@@ -603,2 +632,13 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
                  p->actual_length = sizeof(qemu_keyboard_hid_report_descriptor);
 +            } else if (hs->kind == HID_TRACKPAD) {
 +                size_t tp_len;
@@ -161,11 +121,7 @@ index f363449..574ae8d 100644
 +                memcpy(data, tp_desc, MIN(tp_len, length));
 +                p->actual_length = MIN(tp_len, length);
              }
-             break;
-         default:
-@@ -612,24 +652,50 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
-             p->actual_length = hid_pointer_poll(hs, data, length);
-         } else if (hs->kind == HID_KEYBOARD) {
+@@ -614,2 +654,18 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
              p->actual_length = hid_keyboard_poll(hs, data, length);
 +        } else if (hs->kind == HID_TRACKPAD) {
 +            bool apple = usb_hid_is_apple(us);
@@ -184,9 +140,7 @@ index f363449..574ae8d 100644
 +                p->actual_length = hid_trackpad_poll(hs, data, length);
 +            }
          }
-         break;
-     case HID_SET_REPORT:
-         if (hs->kind == HID_KEYBOARD) {
+@@ -619,2 +675,10 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
              p->actual_length = hid_keyboard_write(hs, data, length);
 +        } else if (hs->kind == HID_TRACKPAD) {
 +            if (usb_hid_is_apple(us)) {
@@ -197,28 +151,19 @@ index f363449..574ae8d 100644
 +                                                           data, length);
 +            }
          } else {
-             goto fail;
-         }
-         break;
+@@ -624,3 +688,4 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
      case HID_GET_PROTOCOL:
 -        if (hs->kind != HID_KEYBOARD && hs->kind != HID_MOUSE) {
 +        if (hs->kind != HID_KEYBOARD && hs->kind != HID_MOUSE &&
 +            hs->kind != HID_TRACKPAD) {
              goto fail;
-         }
-         data[0] = hs->protocol;
-         p->actual_length = 1;
-         break;
+@@ -631,3 +696,4 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
      case HID_SET_PROTOCOL:
 -        if (hs->kind != HID_KEYBOARD && hs->kind != HID_MOUSE) {
 +        if (hs->kind != HID_KEYBOARD && hs->kind != HID_MOUSE &&
 +            hs->kind != HID_TRACKPAD) {
              goto fail;
-         }
-         hs->protocol = value;
-@@ -661,6 +727,29 @@ static void usb_hid_handle_data(USBDevice *dev, USBPacket *p)
- 
-     switch (p->pid) {
+@@ -663,2 +729,25 @@ static void usb_hid_handle_data(USBDevice *dev, USBPacket *p)
      case USB_TOKEN_IN:
 +        if (hs->kind == HID_TRACKPAD && usb_hid_is_apple(us)) {
 +            if (g_getenv("VMM_TOUCH_TRACE")) {
@@ -244,20 +189,12 @@ index f363449..574ae8d 100644
 +            break;
 +        }
          if (p->ep->nr == 1) {
-             if (hs->kind == HID_MOUSE || hs->kind == HID_TABLET) {
-                 hid_pointer_activate(hs);
-@@ -674,6 +763,8 @@ static void usb_hid_handle_data(USBDevice *dev, USBPacket *p)
-                 len = hid_pointer_poll(hs, buf, p->iov.size);
-             } else if (hs->kind == HID_KEYBOARD) {
+@@ -676,2 +765,4 @@ static void usb_hid_handle_data(USBDevice *dev, USBPacket *p)
                  len = hid_keyboard_poll(hs, buf, p->iov.size);
 +            } else if (hs->kind == HID_TRACKPAD) {
 +                len = hid_trackpad_poll(hs, buf, p->iov.size);
              }
-             usb_packet_copy(p, buf, len);
-         } else {
-@@ -681,6 +772,13 @@ static void usb_hid_handle_data(USBDevice *dev, USBPacket *p)
-         }
-         break;
+@@ -683,2 +774,9 @@ static void usb_hid_handle_data(USBDevice *dev, USBPacket *p)
      case USB_TOKEN_OUT:
 +        if (hs->kind == HID_TRACKPAD && usb_hid_is_apple(us) &&
 +            p->ep->nr == 4) {
@@ -267,11 +204,7 @@ index f363449..574ae8d 100644
 +        }
 +        /* fall through */
      default:
-     fail:
-         p->status = USB_RET_STALL;
-@@ -725,12 +823,53 @@ static void usb_hid_initfn(USBDevice *dev, int kind,
-     }
- }
+@@ -727,5 +825,39 @@ static void usb_hid_initfn(USBDevice *dev, int kind,
  
 +static void usb_trackpad_realize_model(USBDevice *dev, const char *model,
 +                                        Error **errp)
@@ -311,7 +244,7 @@ index f363449..574ae8d 100644
 +        return;
 +    }
      usb_hid_initfn(dev, HID_TABLET, &desc_tablet, &desc_tablet2, errp);
- }
+@@ -733,2 +865,9 @@ static void usb_tablet_realize(USBDevice *dev, Error **errp)
  
 +static void usb_trackpad_realize(USBDevice *dev, Error **errp)
 +{
@@ -321,11 +254,7 @@ index f363449..574ae8d 100644
 +}
 +
  static void usb_mouse_realize(USBDevice *dev, Error **errp)
- {
-     usb_hid_initfn(dev, HID_MOUSE, &desc_mouse, &desc_mouse2, errp);
-@@ -751,6 +890,13 @@ static int usb_ptr_post_load(void *opaque, int version_id)
-     return 0;
- }
+@@ -753,2 +892,9 @@ static int usb_ptr_post_load(void *opaque, int version_id)
  
 +static bool usb_hid_trackpad_needed(void *opaque, int version_id)
 +{
@@ -335,22 +264,14 @@ index f363449..574ae8d 100644
 +}
 +
  static const VMStateDescription vmstate_usb_ptr = {
-     .name = "usb-ptr",
-     .version_id = 1,
-@@ -759,6 +905,10 @@ static const VMStateDescription vmstate_usb_ptr = {
-     .fields = (const VMStateField[]) {
-         VMSTATE_USB_DEVICE(dev, USBHIDState),
+@@ -761,2 +907,6 @@ static const VMStateDescription vmstate_usb_ptr = {
          VMSTATE_HID_POINTER_DEVICE(hid, USBHIDState),
 +        VMSTATE_STRUCT_POINTER_TEST(hid.tp, USBHIDState,
 +                                    usb_hid_trackpad_needed,
 +                                    vmstate_hid_trackpad_state,
 +                                    HIDTrackpadState),
          VMSTATE_END_OF_LIST()
-     }
- };
-@@ -774,6 +924,17 @@ static const VMStateDescription vmstate_usb_kbd = {
-     }
- };
+@@ -776,2 +926,13 @@ static const VMStateDescription vmstate_usb_kbd = {
  
 +static const VMStateDescription vmstate_usb_trackpad = {
 +    .name = "usb-trackpad",
@@ -364,21 +285,13 @@ index f363449..574ae8d 100644
 +};
 +
  static void usb_hid_class_initfn(ObjectClass *klass, const void *data)
- {
-     USBDeviceClass *uc = USB_DEVICE_CLASS(klass);
-@@ -797,6 +958,9 @@ static const Property usb_tablet_properties[] = {
-         DEFINE_PROP_UINT32("usb_version", USBHIDState, usb_version, 2),
-         DEFINE_PROP_STRING("display", USBHIDState, display),
+@@ -799,2 +960,5 @@ static const Property usb_tablet_properties[] = {
          DEFINE_PROP_UINT32("head", USBHIDState, head, 0),
 +        DEFINE_PROP_STRING("trackpad", USBHIDState, trackpad),
 +        DEFINE_PROP_STRING("evdev", USBHIDState, evdev),
 +        DEFINE_PROP_BOOL("grab", USBHIDState, grab, false),
  };
- 
- static void usb_tablet_class_initfn(ObjectClass *klass, const void *data)
-@@ -865,6 +1029,32 @@ static const TypeInfo usb_keyboard_info = {
-     .secure        = true,
- };
+@@ -867,2 +1031,28 @@ static const TypeInfo usb_keyboard_info = {
  
 +static const Property usb_trackpad_properties[] = {
 +    DEFINE_PROP_UINT32("usb_version", USBHIDState, usb_version, 2),
@@ -407,36 +320,24 @@ index f363449..574ae8d 100644
 +};
 +
  static void usb_hid_register_types(void)
- {
-     type_register_static(&usb_hid_type_info);
-@@ -874,6 +1064,7 @@ static void usb_hid_register_types(void)
-     usb_legacy_register("usb-mouse", "mouse", NULL);
-     type_register_static(&usb_keyboard_info);
+@@ -876,2 +1066,3 @@ static void usb_hid_register_types(void)
      usb_legacy_register("usb-kbd", "keyboard", NULL);
 +    type_register_static(&usb_trackpad_info);
  }
- 
- type_init(usb_hid_register_types)
 diff --git a/hw/usb/meson.build b/hw/usb/meson.build
-index 35c3837..c5c194a 100644
+index 429dcd6..3d9115f 100644
 --- a/hw/usb/meson.build
 +++ b/hw/usb/meson.build
-@@ -36,7 +36,7 @@ system_ss.add(when: 'CONFIG_XLNX_USB_SUBSYS', if_true: files('xlnx-usb-subsystem
- 
- # emulated usb devices
+@@ -38,3 +38,3 @@ system_ss.add(when: 'CONFIG_XLNX_USB_SUBSYS', if_true: files('xlnx-usb-subsystem
  system_ss.add(when: 'CONFIG_USB_HUB', if_true: files('dev-hub.c'))
 -system_ss.add(when: 'CONFIG_USB_HID', if_true: files('dev-hid.c'))
 +system_ss.add(when: 'CONFIG_USB_HID', if_true: files('dev-hid.c', 'dev-hid-trackpad.c'))
  system_ss.add(when: 'CONFIG_USB_TABLET_WACOM', if_true: files('dev-wacom.c'))
- system_ss.add(when: 'CONFIG_USB_TABLET_VMAPPLE', if_true: files('dev-vmapple-tablet.c'))
- system_ss.add(when: 'CONFIG_USB_STORAGE_CORE', if_true: files('dev-storage.c'))
 diff --git a/include/hw/input/hid.h b/include/hw/input/hid.h
 index 6a9d7bf..95a60ee 100644
 --- a/include/hw/input/hid.h
 +++ b/include/hw/input/hid.h
-@@ -3,9 +3,12 @@
- 
- #include "ui/input.h"
+@@ -5,5 +5,8 @@
  
 -#define HID_MOUSE     1
 -#define HID_TABLET    2
@@ -448,52 +349,32 @@ index 6a9d7bf..95a60ee 100644
 +
 +typedef struct HIDTrackpadState HIDTrackpadState;
  
- typedef struct HIDPointerEvent {
-     int32_t xdx, ydy; /* relative iff it's a mouse, otherwise absolute */
-@@ -37,6 +40,7 @@ struct HIDState {
-         HIDMouseState ptr;
-         HIDKeyboardState kbd;
+@@ -39,2 +42,3 @@ struct HIDState {
      };
 +    HIDTrackpadState *tp;
      uint32_t head; /* index into circular queue */
-     uint32_t n;
-     int kind;
 diff --git a/include/ui/gtk.h b/include/ui/gtk.h
-index 6e3de85..709209f 100644
+index 6b62e97..1bf2e7b 100644
 --- a/include/ui/gtk.h
 +++ b/include/ui/gtk.h
-@@ -56,6 +56,8 @@ typedef struct VirtualGfxConsole {
-     bool dxvk_is_vmvga;
-     uint64_t dxvk_xid;
-     Display *dxvk_display;
+@@ -43,2 +43,4 @@ typedef struct VirtualGfxConsole {
+     cairo_surface_t *surface;
 +    /* The guest's hardware cursor image, where the guest defines one. */
 +    GdkCursor *guest_cursor;
- #if defined(CONFIG_OPENGL)
-     QemuGLShader *gls;
-     EGLContext ectx;
+     double preferred_scale;
 diff --git a/ui/gtk.c b/ui/gtk.c
-index a003e37..972d58b 100644
+index 8d312d6..32d394a 100644
 --- a/ui/gtk.c
 +++ b/ui/gtk.c
-@@ -42,6 +42,7 @@
- 
- #include "ui/console.h"
- #include "ui/gtk.h"
+@@ -59,2 +59,3 @@
+ #include "ui/input.h"
 +#include "hw/input/hid-trackpad.h"
- #include <reims_vgpu.h>
- #include "hw/pci/pci_device.h"
- #include "hw/display/include/vmware_vga_dxvk_wsi.h"
-@@ -161,7 +162,6 @@ typedef struct VCChardev VCChardev;
- DECLARE_INSTANCE_CHECKER(VCChardev, VC_CHARDEV,
-                          TYPE_CHARDEV_VC)
+ #include "system/runstate.h"
+@@ -136,3 +137,2 @@ DECLARE_INSTANCE_CHECKER(VCChardev, VC_CHARDEV,
  
 -static struct touch_slot touch_slots[INPUT_EVENT_SLOTS_MAX];
  
- bool gtk_use_gl_area;
- 
-@@ -244,7 +244,13 @@ static void gd_update_cursor(VirtualConsole *vc)
-     }
- 
+@@ -219,3 +219,9 @@ static void gd_update_cursor(VirtualConsole *vc)
      window = gtk_widget_get_window(GTK_WIDGET(vc->gfx.drawing_area));
 -    if (s->full_screen || qemu_input_is_absolute(vc->gfx.dcl.con) || s->ptr_owner == vc) {
 +    /* The guest's own hardware cursor image wins: the display paths that
@@ -504,11 +385,7 @@ index a003e37..972d58b 100644
 +    } else if (s->full_screen || qemu_input_is_absolute(vc->gfx.dcl.con) ||
 +               s->ptr_owner == vc) {
          gdk_window_set_cursor(window, s->null_cursor);
-     } else {
-         gdk_window_set_cursor(window, NULL);
-@@ -495,8 +501,15 @@ static void gd_mouse_set(DisplayChangeListener *dcl,
-     GdkDisplay *dpy;
-     gint x_root, y_root;
+@@ -464,4 +470,11 @@ static void gd_mouse_set(DisplayChangeListener *dcl,
  
 -    if (!gtk_widget_get_realized(vc->gfx.drawing_area) ||
 -        qemu_input_is_absolute(dcl->con)) {
@@ -522,66 +399,13 @@ index a003e37..972d58b 100644
 +
 +    if (qemu_input_is_absolute(dcl->con)) {
          return;
-     }
- 
-@@ -528,7 +541,8 @@ static void gd_cursor_define(DisplayChangeListener *dcl,
-     cursor = gdk_cursor_new_from_pixbuf
-         (gtk_widget_get_display(vc->gfx.drawing_area),
+@@ -497,3 +510,4 @@ static void gd_cursor_define(DisplayChangeListener *dcl,
           pixbuf, c->hot_x, c->hot_y);
 -    gdk_window_set_cursor(gtk_widget_get_window(vc->gfx.drawing_area), cursor);
 +    g_set_object(&vc->gfx.guest_cursor, cursor);
 +    gd_update_cursor(vc);
      g_object_unref(pixbuf);
-     g_object_unref(cursor);
- }
-@@ -1005,6 +1019,9 @@ static gboolean gd_draw_event(GtkWidget *widget, cairo_t *cr, void *opaque)
-         error_free(reims_err);
-     }
-     if (gd_is_direct_dmabuf(vc)) {
-+        if (g_getenv("VMVGA_UI_TRACE")) {
-+            fprintf(stderr, "VMVGA-UI draw reblit\n");
-+        }
-         /* Damage-driven re-blit: present the last scanout on GTK damage so
-          * the window does not stay on a stale frame. */
-         vmm_gtk_dmabuf_present();
-@@ -1109,6 +1126,9 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
-         vmsvga3d_dxvk_wsi_get_size(&pw, &ph);
-         ww_surface = pw;
-         wh_surface = ph;
-+    } else if (gd_is_direct_dmabuf(vc)) {
-+        ww_surface = vc->gfx.direct_width;
-+        wh_surface = vc->gfx.direct_height;
-     } else {
-         ww_surface = surface_width(vc->gfx.ds) * vc->gfx.scale_x;
-         wh_surface = surface_height(vc->gfx.ds) * vc->gfx.scale_y;
-@@ -1134,10 +1154,10 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
-      * `motion` is reported in `widget` coordinates
-      * so translating it to the coordinates in `vc`.
-      */
--    double input_scale_x = vmsvga3d_dxvk_wsi_is_presenting()
--                           ? 1.0 : vc->gfx.scale_x;
--    double input_scale_y = vmsvga3d_dxvk_wsi_is_presenting()
--                           ? 1.0 : vc->gfx.scale_y;
-+    double input_scale_x = (vmsvga3d_dxvk_wsi_is_presenting() ||
-+                            gd_is_direct_dmabuf(vc)) ? 1.0 : vc->gfx.scale_x;
-+    double input_scale_y = (vmsvga3d_dxvk_wsi_is_presenting() ||
-+                            gd_is_direct_dmabuf(vc)) ? 1.0 : vc->gfx.scale_y;
-     fbx = (motion->x - wx_offset) / input_scale_x;
-     fby = (motion->y - wy_offset) / input_scale_y;
- 
-@@ -1148,6 +1168,9 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
-         uint32_t sw, sh;
-         if (vmsvga3d_dxvk_wsi_is_presenting()) {
-             vmsvga3d_dxvk_wsi_get_size(&sw, &sh);
-+        } else if (gd_is_direct_dmabuf(vc)) {
-+            sw = vc->gfx.direct_width;
-+            sh = vc->gfx.direct_height;
-         } else {
-             sw = surface_width(vc->gfx.ds);
-             sh = surface_height(vc->gfx.ds);
-@@ -1243,6 +1266,61 @@ static gboolean gd_button_event(GtkWidget *widget, GdkEventButton *button,
-     return TRUE;
- }
+@@ -1132,2 +1146,57 @@ static gboolean gd_button_event(GtkWidget *widget, GdkEventButton *button,
  
 +/* Strip the standard GDK interface suffix; a pad's mouse and touchpad
 + * interfaces share the same base name. */
@@ -639,11 +463,7 @@ index a003e37..972d58b 100644
 +}
 +
  static gboolean gd_scroll_event(GtkWidget *widget, GdkEventScroll *scroll,
-                                 void *opaque)
- {
-@@ -1251,25 +1329,76 @@ static gboolean gd_scroll_event(GtkWidget *widget, GdkEventScroll *scroll,
-     InputButton btn_horizontal;
-     bool has_vertical = false;
+@@ -1140,16 +1209,64 @@ static gboolean gd_scroll_event(GtkWidget *widget, GdkEventScroll *scroll,
      bool has_horizontal = false;
 +    GdkScrollDirection dir;
  
@@ -713,19 +533,13 @@ index a003e37..972d58b 100644
 -    } else if (scroll->direction == GDK_SCROLL_SMOOTH) {
 +    } else if (dir == GDK_SCROLL_SMOOTH) {
          gdouble delta_x, delta_y;
-         if (!gdk_event_get_scroll_deltas((GdkEvent *)scroll,
-                                          &delta_x, &delta_y)) {
-             return TRUE;
+@@ -1159,2 +1276,5 @@ static gboolean gd_scroll_event(GtkWidget *widget, GdkEventScroll *scroll,
          }
 +        if (hid_trackpad_apple_guest) {
 +            delta_y = -delta_y;
 +        }
  
-         if (delta_y > 0) {
-             btn_vertical = INPUT_BUTTON_WHEEL_DOWN;
-@@ -1308,39 +1437,6 @@ static gboolean gd_scroll_event(GtkWidget *widget, GdkEventScroll *scroll,
- }
- 
+@@ -1197,35 +1317,2 @@ static gboolean gd_scroll_event(GtkWidget *widget, GdkEventScroll *scroll,
  
 -static gboolean gd_touch_event(GtkWidget *widget, GdkEventTouch *touch,
 -                               void *opaque)
@@ -761,81 +575,45 @@ index a003e37..972d58b 100644
 -    return TRUE;
 -}
  
- static const guint16 *gd_get_keymap(size_t *maplen, bool *xorgevdev)
- {
-@@ -1516,6 +1612,7 @@ static gboolean gd_grab_broken_event(GtkWidget *widget,
-     return TRUE;
- }
+@@ -1405,2 +1492,3 @@ static gboolean gd_grab_broken_event(GtkWidget *widget,
  
 +
  static gboolean gd_event(GtkWidget *widget, GdkEvent *event, void *opaque)
- {
-     if (event->type == GDK_MOTION_NOTIFY) {
-@@ -1650,6 +1747,7 @@ static gboolean gd_tab_window_close(GtkWidget *widget, GdkEvent *event,
- #if defined(CONFIG_OPENGL)
-     if (vc->type == GD_VC_GFX) {
+@@ -1539,2 +1627,3 @@ static gboolean gd_tab_window_close(GtkWidget *widget, GdkEvent *event,
          gd_gl_release_resources(vc);
 +        g_clear_object(&vc->gfx.guest_cursor);
  
-         if (vc->gfx.esurface) {
-             eglDestroySurface(qemu_egl_display, vc->gfx.esurface);
-@@ -1893,7 +1991,9 @@ static void gd_grab_update(VirtualConsole *vc, bool kbd, bool ptr)
-     }
-     if (ptr) {
+@@ -1782,3 +1871,5 @@ static void gd_grab_update(VirtualConsole *vc, bool kbd, bool ptr)
          caps |= GDK_SEAT_CAPABILITY_ALL_POINTING;
 -        cursor = vc->s->null_cursor;
 +        /* Keep no grab cursor: the window's guest cursor image from
 +         * gd_update_cursor stays visible and follows image changes. */
 +        cursor = NULL;
      }
- 
-     if (caps) {
-@@ -1952,6 +2052,7 @@ static void gd_grab_pointer(VirtualConsole *vc, const char *reason)
-     gdk_device_get_position(gd_get_pointer(display),
-                             NULL, &vc->s->grab_x_root, &vc->s->grab_y_root);
+@@ -1841,2 +1932,3 @@ static void gd_grab_pointer(VirtualConsole *vc, const char *reason)
      vc->s->ptr_owner = vc;
 +    gd_update_cursor(vc);
      gd_update_caption(vc->s);
-     trace_gd_grab(vc->label, "ptr", reason);
- }
-@@ -1968,6 +2069,7 @@ static void gd_ungrab_pointer(GtkDisplayState *s)
- 
-     display = gtk_widget_get_display(vc->gfx.drawing_area);
+@@ -1857,2 +1949,3 @@ static void gd_ungrab_pointer(GtkDisplayState *s)
      gd_grab_update(vc, vc->s->kbd_owner == vc, false);
 +    gd_update_cursor(vc);
      gdk_device_warp(gd_get_pointer(display),
-                     gtk_widget_get_screen(vc->gfx.drawing_area),
-                     vc->s->grab_x_root, vc->s->grab_y_root);
-@@ -2530,9 +2632,6 @@ static void gd_connect_vc_gfx_signals(VirtualConsole *vc)
-                          G_CALLBACK(gd_key_event), vc);
-         g_signal_connect(vc->gfx.drawing_area, "key-release-event",
+@@ -2330,5 +2423,2 @@ static void gd_connect_vc_gfx_signals(VirtualConsole *vc)
                           G_CALLBACK(gd_key_event), vc);
 -        g_signal_connect(vc->gfx.drawing_area, "touch-event",
 -                         G_CALLBACK(gd_touch_event), vc);
 -
          g_signal_connect(vc->gfx.drawing_area, "enter-notify-event",
-                          G_CALLBACK(gd_enter_event), vc);
-         g_signal_connect(vc->gfx.drawing_area, "leave-notify-event",
-@@ -2710,6 +2809,7 @@ add_gfx_console(GtkDisplayState *s, QemuConsole *con)
-                           GDK_BUTTON_RELEASE_MASK |
-                           GDK_BUTTON_MOTION_MASK |
+@@ -2505,2 +2595,3 @@ add_gfx_console(GtkDisplayState *s, QemuConsole *con)
                            GDK_TOUCH_MASK |
 +                          GDK_TOUCHPAD_GESTURE_MASK |
                            GDK_ENTER_NOTIFY_MASK |
-                           GDK_LEAVE_NOTIFY_MASK |
-                           GDK_SCROLL_MASK |
-@@ -2806,7 +2906,7 @@ static void gd_create_menu_view(GtkDisplayState *s, DisplayOptions *opts)
-     GtkWidget *separator;
-     QemuConsole *con;
+@@ -2601,3 +2692,3 @@ static void gd_create_menu_view(GtkDisplayState *s, DisplayOptions *opts)
      bool zoom_to_fit = false;
 -    int vc, i;
 +    int vc;
  
-     view_menu = gtk_menu_new();
-     s->view_menu = view_menu;
-@@ -2896,11 +2996,6 @@ static void gd_create_menu_view(GtkDisplayState *s, DisplayOptions *opts)
-         s->keep_aspect_ratio = s->opts->u.gtk.keep_aspect_ratio;
-     }
+@@ -2691,7 +2782,2 @@ static void gd_create_menu_view(GtkDisplayState *s, DisplayOptions *opts)
  
 -    for (i = 0; i < INPUT_EVENT_SLOTS_MAX; i++) {
 -        struct touch_slot *slot = &touch_slots[i];
@@ -843,17 +621,3 @@ index a003e37..972d58b 100644
 -    }
 -
  #if defined(CONFIG_VTE)
-     /* vte */
-     gd_vcs_init(s);
-diff --git a/ui/meson.build b/ui/meson.build
-index 39829a2..8c0379c 100644
---- a/ui/meson.build
-+++ b/ui/meson.build
-@@ -156,6 +156,7 @@ if gtk.found()
- 
-   gtk_ss = ss.source_set()
-   gtk_ss.add(gtk, vte, pixman, files('gtk.c'))
-+  gtk_ss.add(when: x11, if_true: dependency('xi', required: true))
-   gtk_ss.add(files('gtk-clipboard.c'))
-   gtk_ss.add(when: x11, if_true: files('x_keymap.c'))
-   gtk_ss.add(when: opengl, if_true: files('gtk-gl-area.c'))

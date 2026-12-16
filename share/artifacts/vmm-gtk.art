@@ -1,0 +1,4 @@
+# VMM_OUT: share/vendor/libvmm-gtk.tar.gz
+# VMM_CACHE: hash
+# VMM_CMD: artifact_build_vmm_gtk
+# VMM_RUN: do_vmm_gtk_vendored

@@ -1,16 +1,22 @@
 # VMM_PAGE: virt-manager
-# VMM_FLAG: reparent
-# VMM_NAME: X11/XWayland reparenting
-# VMM_DESC: Embed the QEMU GTK window inside the virt-manager console
+# VMM_FLAG: gtk-embed
+# VMM_NAME: Embedded console + video size
+# VMM_DESC: Embed the QEMU GTK window in the console viewport and sync the guest video mode to the console size
+# VMM_SECTION: Common
 # VMM_TICK: yes
 # VMM_INSTALL: modules/gtk_embed.py:virtManager/details
+
+diff --git a/virtManager/details/console.py b/virtManager/details/console.py
+index e68bb9a..c3dd537 100644
 --- a/virtManager/details/console.py
 +++ b/virtManager/details/console.py
-@@ -7,12 +7,14 @@
+@@ -7,12 +7,16 @@
  
  from gi.repository import Gtk
  from gi.repository import Gdk
 +from gi.repository import GLib
++
++import os
  
  from virtinst import log
  
@@ -21,7 +27,7 @@
  from ..baseclass import vmmGObject, vmmGObjectUI
  from ..lib.keyring import vmmKeyring
  
-@@ -181,6 +183,9 @@
+@@ -181,6 +185,9 @@ class vmmOverlayToolbar:
          )
  
      def cleanup(self):
@@ -31,7 +37,7 @@
          self._keycombo_menu.destroy()
          self._keycombo_menu = None
          self._toolbar.destroy()
-@@ -197,6 +202,24 @@
+@@ -197,6 +204,24 @@ def _cant_embed_graphics(ginfo):
      return msg
  
  
@@ -56,7 +62,7 @@
  class _ConsoleMenu(vmmGObject):
      """
      Helper class for building the text/graphical console menu list
-@@ -236,6 +259,8 @@
+@@ -236,6 +261,8 @@ class _ConsoleMenu(vmmGObject):
  
          from ..device.gfxdetails import vmmGraphicsDetails
  
@@ -65,7 +71,7 @@
          ret = []
          found_default = False
          for gdev in vm.xmlobj.devices.graphics:
-@@ -250,6 +275,10 @@
+@@ -250,6 +277,10 @@ class _ConsoleMenu(vmmGObject):
              if idx > 0:
                  label += " %s" % (idx + 1)
  
@@ -76,7 +82,37 @@
              tooltip = _cant_embed_graphics(ginfo)
              if not tooltip:
                  if not found_default:
-@@ -662,6 +691,9 @@
+@@ -404,6 +435,29 @@ class vmmConsolePages(vmmGObjectUI):
+         )
+ 
+         self.widget("console-gfx-pages").connect("switch-page", self._page_changed_cb)
++        self.widget("console-gfx-viewport").connect(
++            "size-allocate", self._console_size_changed)
++        self.topwin.connect("size-allocate", self._console_size_changed)
++
++    def _console_size_changed(self, widget, alloc):
++        alloc = self.widget("console-gfx-scroll").get_allocation()
++        if alloc.width <= 1 or alloc.height <= 1:
++            width, height = self.topwin.get_size()
++        else:
++            width, height = alloc.width, alloc.height
++        if width <= 1 or height <= 1:
++            return
++        try:
++            prefix = os.path.abspath(os.path.join(
++                os.path.dirname(__file__), "../../../.."))
++            state = os.path.join(prefix, "state")
++            os.makedirs(state, exist_ok=True)
++            path = os.path.join(state, "console-%s.size" % self.vm.get_name())
++            with open(path, "w") as f:
++                f.write("%dx%d\n" % (width, height))
++        except Exception:
++            log.debug("Failed to write console size", exc_info=True)
++
+ 
+     def _cleanup(self):
+         self.vm = None
+@@ -662,6 +716,9 @@ class vmmConsolePages(vmmGObjectUI):
                      raise RuntimeError("Error opening SPICE console: %s" % SPICE_GTK_IMPORT_ERROR)
                  viewer_class = SpiceViewer
  
@@ -86,7 +122,7 @@
              self._viewer = viewer_class(self.vm, ginfo)
              self._connect_viewer_signals()
  
-@@ -691,6 +723,14 @@
+@@ -691,6 +748,14 @@ class vmmConsolePages(vmmGObjectUI):
      ##########################
  
      def _viewer_add_display_cb(self, _src, display):
@@ -101,7 +137,7 @@
          self.widget("console-gfx-viewport").add(display)
  
          # Sync initial settings
-@@ -787,6 +827,15 @@
+@@ -787,6 +852,15 @@ class vmmConsolePages(vmmGObjectUI):
          # Make sure modifiers are set correctly
          self._viewer_sync_modifiers()
  
