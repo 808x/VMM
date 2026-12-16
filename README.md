@@ -252,6 +252,7 @@ prefix/
 
 - Windows guest audio uses emulated Intel HDA and can crackle under heavy host CPU load; passing through a USB audio device is the reliable workaround.
 - Trackpad gestures require session libvirt. System-mode libvirt gives QEMU a private `/dev`, so the evdev trackpad is unavailable there.
+- The macOS template keeps `Recovery.img` attached as an auxiliary SATA disk; the recovery volume may appear mounted in macOS, but removing it can leave the VM stuck at the Apple boot logo.
 - No Apple firmware, kernel extensions, shared caches, ROMs or macOS images are included; bring your own install media.
 
 ## License

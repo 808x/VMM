@@ -36,6 +36,9 @@
     <controller type="sata" index="0">
       <address type="pci" domain="0x0000" bus="0x00" slot="0x1f" function="0x2"/>
     </controller>
+    <controller type="virtio-serial" index="0">
+      <address type="pci" domain="0x0000" bus="0x00" slot="0x06" function="0x0"/>
+    </controller>
     <disk type='file' device='disk'>
       <driver name='qemu' type='qcow2' cache='none'/>
       <source file='@DISK@'/>
@@ -92,6 +95,10 @@
     <redirdev bus="usb" type="spicevmc">
       <address type="usb" bus="0" port="4"/>
     </redirdev>
+    <channel type="spicevmc">
+      <target type="virtio" name="com.redhat.spice.0"/>
+      <address type="virtio-serial" controller="0" bus="0" port="1"/>
+    </channel>
     <watchdog model="itco" action="reset"/>
     <memballoon model="none"/>
   </devices>
