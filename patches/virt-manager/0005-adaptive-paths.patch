@@ -1,0 +1,55 @@
+# VMM_PAGE: virt-manager
+# VMM_FLAG: adaptive-paths
+# VMM_NAME: Relocatable installation paths
+# VMM_DESC: Derive virt-manager data paths from its installed location instead of a build-time prefix
+# VMM_SECTION: Common
+# VMM_DEPS: -
+# VMM_TICK: yes
+--- a/scripts/make_bin_wrapper.py
++++ b/scripts/make_bin_wrapper.py
+@@ -12,8 +12,10 @@
+ print(
+     f"""#!/usr/bin/env python3
+ 
++import os
+ import sys
+-sys.path.insert(0, "{args.sharepath}")
++_prefix = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
++sys.path.insert(0, os.path.join(_prefix, "share", "virt-manager"))
+ from {args.pkgname} import {args.filename}
+ 
+ {args.filename}.runcli()"""
+--- a/virtinst/buildconfig.py
++++ b/virtinst/buildconfig.py
+@@ -56,7 +56,12 @@
+         self.icon_dir = None
+         self.gsettings_dir = None
+         self.running_from_srcdir = _running_from_srcdir
+-        self._set_paths_by_prefix(_get_param("prefix", "/usr"))
++        if _running_from_srcdir:
++            prefix = _get_param("prefix", "/usr")
++        else:
++            # Installed at <prefix>/share/virt-manager/virtinst/buildconfig.py.
++            prefix = os.path.abspath(os.path.join(_srcdir, "..", ".."))
++        self._set_paths_by_prefix(prefix)
+ 
+     def _set_paths_by_prefix(self, prefix):
+         self.prefix = prefix
+--- a/virtinst/build.cfg.in
++++ b/virtinst/build.cfg.in
+@@ -1,5 +1,4 @@
+ [config]
+ version = @version@
+-prefix = @prefix@
+ default_graphics = @default_graphics@
+ default_hvs = @default_hvs@
+--- a/virtinst/meson.build
++++ b/virtinst/meson.build
+@@ -39,7 +39,6 @@
+ 
+ conf = configuration_data()
+ conf.set('version', meson.project_version())
+-conf.set('prefix', prefix)
+ conf.set('default_graphics', get_option('default-graphics'))
+ conf.set('default_hvs', ','.join(get_option('default-hvs')))
+ 

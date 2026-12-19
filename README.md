@@ -76,12 +76,13 @@ Published GitHub releases attach the built `prefix/` contents directly as
 ./launch.sh
 ```
 
-The launcher rewrites the build-time prefix paths automatically on first
-run. On an AppArmor host it also prompts once for the libvirt policy rule;
-PCI passthrough users can run `sudo bin/vmm-host-tools` once for the VFIO
-helper. The archive includes the compiled QEMU, virglrenderer, DXVK, Reims,
-vmm-gtk, virt-manager and OVMF, but not the source tree or VM disk images.
-Runtime desktop packages and a Vulkan ICD still come from your distro.
+The launcher refreshes all generated path data for its current location on
+every run, so the directory can be renamed or moved freely. On an AppArmor
+host it also prompts once for the libvirt policy rule; PCI passthrough users
+can run `sudo bin/vmm-host-tools` once for the VFIO helper. The archive
+includes the compiled QEMU, virglrenderer, DXVK, Reims, vmm-gtk,
+virt-manager and OVMF, but not the source tree or VM disk images. Runtime
+desktop packages and a Vulkan ICD still come from your distro.
 
 ### Unattended install
 
@@ -89,7 +90,7 @@ Skip the menu by passing every choice on the command line:
 
 ```sh
 ./install.sh --qemu:bin=compile --qemu:patch=vmvga,gtk-egl,spice-gl,usb-trackpad \
-             --virtmgr:bin=compile --virtmgr:patch=menu-pciplug,menu-usbplug,gtk-embed \
+             --virtmgr:bin=compile --virtmgr:patch=menu-pciplug,menu-usbplug,menu-macos,gtk-embed,adaptive-paths \
              --ovmf:bin=compile --ovmf:patch=nomessage,nosplash \
              --tool=libvirt,xml,verify,desktop-item
 ```
@@ -138,12 +139,51 @@ Patch flags are the names shown by `./install.sh --list-patches`. Dependencies a
 
 - Linux with KVM and the libvirt **session** daemon (`qemu:///session`).
 - The Reims virtual GPU (`reims` / `reims-gtk`) additionally requires Linux **7.2 or later** on the host. On older kernels only the Reims device is rejected; the other display paths still work.
-- Runtime: Python 3 with PyGObject, GTK 3, spice-gtk, X11 or XWayland, and a Vulkan ICD.
-- Building: meson, ninja, a C/C++ compiler, pkg-config, and the GTK/SPICE/virgl development headers. The GitHub release build uses Debian 12 (glibc 2.36) as its compatibility floor.
+- Runtime: Python 3 with PyGObject/Cairo, libvirt, libxml2 and requests, GTK 3, GTK-VNC, GtkSourceView 4, VTE, libosinfo, spice-gtk, X11 or XWayland, and a Vulkan ICD.
+- Building: meson, cmake, ninja, a C/C++ compiler, pkg-config, Python 3.12+ (QEMU 11.2), and the GTK/SPICE/virgl/X11 development headers. The GitHub release build uses Debian 12 (glibc 2.36) as its compatibility floor.
 - The optional `reims` patch and the common `vmm-gtk` GTK presenter library (used by `gtk-present`, `virgl-gtk`, `vmvga-gtk` and `reims-gtk`) build Rust components from source. They need `cargo`/Rust and network access on the first build; set `VMM_REIMS_TARBALL` or `VMM_GTK_PRESENT_TARBALL` to use a prebuilt tarball instead. The common presenter is pulled in automatically with any of those direct-scanout patches.
 - Compiling OVMF fetches the pinned edk2 snapshot and its build submodules when the QEMU archive does not include them; the bundled prebuilt OVMF option avoids that download.
 
 On Debian and Fedora families, `--tool=deps` (or `deps` on the HOST page) installs the distro packages. Without it, the installer reports what is missing.
+
+For a prebuilt release, install the runtime packages first. On Debian 12 or Ubuntu 24.04+:
+
+```sh
+sudo apt install python3 python3-gi python3-gi-cairo python3-cairo \
+  python3-libvirt python3-libxml2 python3-requests \
+  gir1.2-gtk-3.0 gir1.2-gtk-vnc-2.0 gir1.2-gtksource-4 gir1.2-libosinfo-1.0 \
+  gir1.2-libvirt-glib-1.0 gir1.2-spiceclientgtk-3.0 gir1.2-vte-2.91 \
+  libgtk-3-0 libspice-client-gtk-3.0-5 libpipewire-0.3-0 libusb-1.0-0 \
+  libdrm2 libepoxy0 libgbm1 libvulkan1 libx11-6 libxkbcommon0 libxml2 \
+  libvirt-daemon-system libvirt-clients libpixman-1-0 libslirp0 zlib1g \
+  procps mesa-vulkan-drivers
+```
+
+On Arch Linux:
+
+```sh
+sudo pacman -S --needed python python-gobject python-cairo python-requests \
+  libvirt-python gtk3 spice-gtk spice libusb usbredir libdrm libepoxy mesa \
+  vulkan-icd-loader libx11 libxkbcommon libxml2 libvirt libvirt-glib gtk-vnc \
+  libosinfo gtksourceview4 vte3 libcacard dtc pixman zlib libslirp gnutls \
+  pipewire libpulse alsa-lib liburing libaio zstd libpng libjpeg-turbo libsasl \
+  procps-ng
+```
+
+Install the Vulkan ICD for your GPU as well (for example `vulkan-intel`, `vulkan-radeon`, `vulkan-nouveau`, or your vendor's driver).
+
+On Fedora:
+
+```sh
+sudo dnf install python3 python3-gobject python3-cairo python3-libvirt \
+  python3-libxml2 python3-requests gtk3 spice-gtk spice-server gtk-vnc2 \
+  libosinfo osinfo-db libusb1 usbredir libdrm libepoxy mesa-libgbm \
+  vulkan-loader libX11 libxkbcommon libxml2 libvirt libvirt-daemon-kvm \
+  libvirt-daemon-config-network libvirt-glib gtksourceview4 vte291 pixman zlib \
+  libslirp gnutls pipewire-libs pulseaudio-libs alsa-lib liburing libaio \
+  libcacard libfdt cyrus-sasl-lib libpng libjpeg-turbo libzstd procps-ng \
+  mesa-vulkan-drivers
+```
 
 ## What's included
 
@@ -195,6 +235,7 @@ Presentation dependencies are explicit and layered: `reims-gtk`, `virgl-gtk` and
 | `menu-usbplug` | yes | USB hotplug menu with a live device cache. |
 | `menu-macos` | yes | Translate macOS Send Key combos to the physical keys QEMU expects, plus shutdown/restart keys. |
 | `gtk-embed` | yes | Embed QEMU's GTK window in the console viewport and match the guest video mode to the console size. |
+| `adaptive-paths` | yes | Derive installed virt-manager data paths from the prefix's runtime location so moved/renamed prefixes keep working without rewriting. |
 
 **OVMF patches**
 

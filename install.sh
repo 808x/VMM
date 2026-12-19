@@ -1728,7 +1728,17 @@ build_component() {
                 dxvk=$dxvk_tarball
                 [ -f "$dxvk" ] || die "no such tarball: $dxvk"
             else
-                dxvk=$("$DIR/tools/build.sh" dxvk) || die "dxvk-native build failed"
+                local dxvk_log="$BUILD/logs/dxvk-build.log"
+                mkdir -p "$BUILD/logs"
+                if ! "$DIR/tools/build.sh" dxvk >"$dxvk_log" 2>&1; then
+                    cat "$dxvk_log" >&2
+                    die "dxvk-native build failed"
+                fi
+                dxvk=$(awk 'NF { last = $0 } END { print last }' "$dxvk_log")
+                [ -f "$dxvk" ] || {
+                    cat "$dxvk_log" >&2
+                    die "dxvk-native build failed"
+                }
             fi
             export VMM_DXVK_TARBALL="$dxvk"
             groups=$qemu_groups; label="qemu" ;;
@@ -1788,6 +1798,7 @@ install_launchers() {
         die "cannot install launcher"
     ensure_front_links
     install -m 0755 "$DIR/share/bin/vmm-qemu" "$prefix/bin/vmm-qemu"
+    install -m 0755 "$DIR/share/bin/vmm-relocate" "$prefix/bin/vmm-relocate"
     install -m 0755 "$DIR/share/bin/vmm-vfio-ctl" "$prefix/libexec/vmm-vfio-ctl"
     install -m 0755 "$DIR/share/bin/vmm-host-tools" "$prefix/bin/vmm-host-tools"
     install -m 0755 "$DIR/share/bin/vmm-define" "$prefix/bin/vmm-define"

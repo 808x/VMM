@@ -85,9 +85,30 @@ if len(sys.argv) > 1 and sys.argv[1]:
 PY
 }
 
+py_runtime_check() {
+    local spec
+    for spec in libvirt libxml2 requests \
+                gi:Gtk:3.0 gi:GtkSource:4 gi:Vte:2.91 \
+                gi:GtkVnc:2.0 gi:SpiceClientGtk:3.0 \
+                gi:LibvirtGLib:1.0 gi:Libosinfo:1.0; do
+        python3 - "$spec" <<'PY' 2>/dev/null || pkg_missing+=("python:$spec")
+import importlib
+import sys
+spec = sys.argv[1]
+if spec.startswith("gi:"):
+    _, ns, ver = spec.split(":")
+    import gi
+    gi.require_version(ns, ver)
+    importlib.import_module("gi.repository." + ns)
+else:
+    importlib.import_module(spec)
+PY
+    done
+}
+
 deps_check() {
     local c
-    for c in git curl tar ninja pkg-config python3 gcc rst2man cmake patchelf; do
+    for c in git curl tar xz patch ninja cmake pkg-config python3 gcc g++ rst2man patchelf; do
         command -v "$c" >/dev/null 2>&1 || pkg_missing+=("cmd:$c")
     done
     meson_version_ok || pkg_missing+=("cmd:meson>=1.6")
@@ -98,15 +119,18 @@ deps_check() {
     pkg_check_min gnutls 3.7.5
     pkg_check_min libpipewire-0.3 0.3.60
     pkg_check_min liburing 0.3
-    for p in gbm libdrm epoxy x11 vulkan libusb-1.0 libevdev pciaccess \
-             libpulse alsa libusbredirparser-0.5 slirp libcacard libfdt \
-             libzstd libpng libjpeg libsasl2 libudev pixman-1 sdl2 glfw3; do
+    for p in gbm libdrm epoxy x11 xcursor xi xfixes xrandr xrender xext xscrnsaver xtst \
+             libusb-1.0 libpulse alsa libusbredirparser-0.5 slirp libcacard \
+             libzstd libpng libjpeg libsasl2 libudev pixman-1; do
         pkg_check "$p"
     done
     printf '#include <libaio.h>\n' | gcc -E - >/dev/null 2>&1 ||
         pkg_missing+=("hdr:libaio")
-    gi_check ""
+    printf '#include <libfdt.h>\nint main(void) { return 0; }\n' |
+        gcc -x c - -lfdt -o /dev/null 2>/dev/null ||
+        pkg_missing+=("lib:libfdt")
     python3 -c 'import yaml' 2>/dev/null || pkg_missing+=("python:yaml")
+    python3 -c 'import mako' 2>/dev/null || pkg_missing+=("python:mako")
 }
 
 vm_deps_check() {
@@ -114,9 +138,7 @@ vm_deps_check() {
     for c in git meson ninja pkg-config python3 rst2man; do
         command -v "$c" >/dev/null 2>&1 || pkg_missing+=("cmd:$c")
     done
-    pkg_check glib-2.0
-    pkg_check gtk+-3.0
-    gi_check ""
+    pkg_check gio-2.0
 }
 
 ovmf_deps_check() {
@@ -157,14 +179,18 @@ runtime_deps_check() {
        [ ! -x /usr/sbin/libvirtd ] && [ ! -x /usr/bin/libvirtd ]; then
         pkg_missing+=("libvirtd")
     fi
-    gi_check SpiceClientGtk
+    if command -v python3 >/dev/null 2>&1; then
+        py_runtime_check
+    fi
     local so cache
     cache=$(ld_cache) || cache=""
-    for so in libgtk-3.so.0 libspice-client-gtk-3.0.so.5 \
+    for so in libgtk-3.so.0 libgtk-vnc-2.0.so.0 libspice-client-gtk-3.0.so.5 \
               libgtksourceview-4.so.0 libvte-2.91.so.0 libvulkan.so.1 \
-              libdrm.so.2 libevdev.so.2 libepoxy.so.0 libSDL2-2.0.so.0 \
-              libglfw.so.3 libvirt.so.0 libgnutls.so.30 libpipewire-0.3.so.0 \
-              libpulse.so.0 libasound.so.2 liburing.so.2; do
+              libdrm.so.2 libepoxy.so.0 libgbm.so.1 libvirt.so.0 \
+              libgnutls.so.30 libpipewire-0.3.so.0 libpulse.so.0 \
+              libasound.so.2 liburing.so.2 libspice-server.so.1 \
+              libusbredirparser.so.1 libslirp.so.0 libcacard.so.0 \
+              libfdt.so.1 libusb-1.0.so.0 libosinfo-1.0.so.0; do
         if [ -n "$cache" ]; then
             printf '%s\n' "$cache" | grep -Fq "$so" || pkg_missing+=("lib:$so")
         else
@@ -212,40 +238,36 @@ install_build_deps() {
     before=$(pkg_snapshot)
     case "$id" in
         *arch*)
-            pkgs="base-devel git curl meson ninja pkgconf python gobject-introspection
-                  gtk3 spice-protocol spice spice-gtk gnutls pipewire libpulse alsa-lib
-                  libusb libusbredir libevdev libpciaccess libdrm libepoxy
-                  liburing libaio libslirp libcacard dtc zstd libpng libjpeg-turbo libsasl
-                  mesa vulkan-icd-loader vulkan-headers libx11 libxkbcommon gettext
-                  libxml2 python-gobject python-cairo python-yaml libvirt libvirt-glib python-docutils
-                  gtksourceview4 vte3 nasm acpica sdl3 sdl2 glfw glslang cmake patchelf procps-ng"
+            pkgs="base-devel git curl xz meson ninja cmake pkgconf python
+                  gtk3 spice-protocol spice gnutls pipewire libpulse alsa-lib
+                  libusb usbredir liburing libaio libslirp libcacard dtc
+                  zstd libpng libjpeg-turbo libsasl
+                  libdrm libepoxy mesa libx11 libxkbcommon libxss libxtst gettext
+                  python-yaml python-mako python-docutils
+                  nasm acpica glslang patchelf"
             ;;
         *debian*|*ubuntu*)
-            pkgs="build-essential git curl meson ninja-build pkg-config python3 python3-venv python3-pip
+            pkgs="build-essential git curl xz-utils patch meson cmake ninja-build pkg-config python3 python3-venv python3-pip
                   libglib2.0-dev libgtk-3-dev libspice-protocol-dev libspice-server-dev
                   libgnutls28-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev
-                  libusb-1.0-0-dev libusbredirparser-dev libevdev-dev libpciaccess-dev
+                  libusb-1.0-0-dev libusbredirparser-dev
                   libdrm-dev libepoxy-dev libgbm-dev liburing-dev libaio-dev libslirp-dev
                   libcacard-dev libfdt-dev libpixman-1-dev libzstd-dev libpng-dev libjpeg-dev
-                  libsasl2-dev zlib1g-dev libvulkan-dev libx11-dev libxkbcommon-dev
-                  gettext libxml2-dev python3-gi python3-cairo python3-yaml
-                  gir1.2-gtk-3.0 gir1.2-libvirt-glib-1.0 gir1.2-spiceclientgtk-3.0
-                  libvirt-daemon-system libvirt-clients gir1.2-gtksource-4 gir1.2-vte-2.91
-                  python3-docutils nasm acpica-tools libsdl2-dev libglfw3-dev
-                  glslang-tools cmake patchelf procps"
+                  libsasl2-dev zlib1g-dev libx11-dev libxkbcommon-dev libxss-dev libxtst-dev
+                  gettext python3-yaml python3-mako python3-docutils
+                  nasm acpica-tools glslang-tools patchelf"
             ;;
         *fedora*|*rhel*|*centos*)
-            pkgs="gcc gcc-c++ git curl meson ninja-build pkgconf python3-devel glib2-devel
+            pkgs="gcc gcc-c++ git curl tar xz patch meson cmake ninja-build pkgconf python3-devel glib2-devel
                   gtk3-devel spice-protocol-devel spice-server-devel gnutls-devel
                   pipewire-devel pulseaudio-libs-devel alsa-lib-devel libusb1-devel
-                  libusbredir-devel libevdev-devel libpciaccess-devel libdrm-devel
+                  libusbredir-devel libdrm-devel
                   libepoxy-devel mesa-libgbm-devel liburing-devel libaio-devel libslirp-devel
                   libcacard-devel libfdt-devel pixman-devel libzstd-devel libpng-devel
                   libjpeg-turbo-devel cyrus-sasl-devel systemd-devel
-                  vulkan-loader-devel libX11-devel libxkbcommon-devel gettext
-                  libxml2-devel python3-gobject python3-cairo python3-pyyaml libvirt-devel
-                  libvirt-glib-devel gtksourceview4 python3-docutils nasm acpica-tools
-                  SDL2-devel glfw-devel glslang cmake patchelf procps-ng"
+                  libX11-devel libxkbcommon-devel libXScrnSaver-devel libXtst-devel gettext
+                  python3-pyyaml python3-mako python3-docutils nasm acpica-tools
+                  glslang patchelf"
             ;;
         *) die "unknown distro; install meson, gtk3, spice, virgl and python-gi manually" ;;
     esac
@@ -261,28 +283,34 @@ install_runtime_deps() {
     before=$(pkg_snapshot)
     case "$id" in
         *arch*)
-            pkgs="python python-gobject python-cairo gtk3 spice-gtk libusb libevdev
-                  libpciaccess libdrm libepoxy mesa vulkan-icd-loader libx11
-                  libxkbcommon libxml2 libvirt libvirt-glib gtksourceview4 vte3
-                  sdl3 sdl2 glfw pixman zlib libslirp gnutls pipewire libpulse
-                  alsa-lib liburing libaio procps-ng"
+            pkgs="python python-gobject python-cairo python-requests libvirt-python
+                  gtk3 spice-gtk spice libusb usbredir
+                  libdrm libepoxy mesa vulkan-icd-loader libx11 libxkbcommon libxml2 libvirt
+                  libvirt-glib gtk-vnc libosinfo gtksourceview4 vte3 libcacard dtc
+                  pixman zlib libslirp gnutls pipewire libpulse
+                  alsa-lib liburing libaio zstd libpng libjpeg-turbo libsasl procps-ng"
             ;;
         *debian*|*ubuntu*)
-            pkgs="python3 python3-gi python3-cairo gir1.2-gtk-3.0
-                  gir1.2-libvirt-glib-1.0 gir1.2-spiceclientgtk-3.0
-                  gir1.2-gtksource-4 gir1.2-vte-2.91 libgtk-3-0
-                  libspice-client-gtk-3.0-5 libusb-1.0-0 libevdev2 libpciaccess0 libdrm2
-                  libepoxy0 libgbm1 libvulkan1 libx11-6 libxkbcommon0 libxml2
-                  libvirt-daemon-system libvirt-clients libsdl2-2.0-0
-                  libglfw3 libpixman-1-0 libslirp0 zlib1g procps"
+            pkgs="python3 python3-gi python3-gi-cairo python3-cairo
+                  python3-libvirt python3-libxml2 python3-requests
+                  gir1.2-gtk-3.0 gir1.2-gtk-vnc-2.0 gir1.2-gtksource-4
+                  gir1.2-libosinfo-1.0 gir1.2-libvirt-glib-1.0
+                  gir1.2-spiceclientgtk-3.0 gir1.2-vte-2.91
+                  libgtk-3-0 libspice-client-gtk-3.0-5 libpipewire-0.3-0
+                  libusb-1.0-0 libdrm2 libepoxy0 libgbm1
+                  libvulkan1 libx11-6 libxkbcommon0 libxml2
+                  libvirt-daemon-system libvirt-clients
+                  libpixman-1-0 libslirp0 zlib1g procps mesa-vulkan-drivers"
             ;;
         *fedora*|*rhel*|*centos*)
-            pkgs="python3 python3-gobject python3-cairo gtk3 spice-gtk libusb1 libevdev
-                  libpciaccess libdrm libepoxy mesa-libgbm vulkan-loader libX11
-                  libxkbcommon libxml2 libvirt libvirt-daemon-kvm
-                  libvirt-daemon-config-network libvirt-glib gtksourceview4
-                  vte291 SDL2 glfw pixman zlib libslirp gnutls pipewire-libs
-                  pulseaudio-libs alsa-lib liburing libaio procps-ng"
+            pkgs="python3 python3-gobject python3-cairo python3-libvirt python3-libxml2
+                  python3-requests gtk3 spice-gtk spice-server gtk-vnc2 libosinfo osinfo-db
+                  libusb1 usbredir libdrm libepoxy mesa-libgbm
+                  vulkan-loader libX11 libxkbcommon libxml2 libvirt libvirt-daemon-kvm
+                  libvirt-daemon-config-network libvirt-glib gtksourceview4 vte291
+                  pixman zlib libslirp gnutls pipewire-libs
+                  pulseaudio-libs alsa-lib liburing libaio libcacard libfdt
+                  cyrus-sasl-lib libpng libjpeg-turbo libzstd procps-ng mesa-vulkan-drivers"
             ;;
         *) die "unknown distro; install GTK3, python3-gi, libvirt and Vulkan manually" ;;
     esac

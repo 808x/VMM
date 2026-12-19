@@ -985,6 +985,11 @@ do_qemu() {
     patch_apply qemu "$qsrc" "$patches"
 
     note "qemu configure (-Dsdl=disabled)"
+    # Build against a neutral /usr prefix, then install via DESTDIR into the
+    # relocatable prefix.  QEMU's get_relocated_path() maps its compiled paths
+    # relative to the executable, so moving/renaming the prefix needs no ELF
+    # path rewriting and no build-machine path is embedded in the binaries.
+    local qemu_install_flags="--prefix=/usr --bindir=bin --libexecdir=libexec --datadir=share --sysconfdir=etc --localstatedir=var --libdir=lib --includedir=include --mandir=share/man"
     local qemu_conf_flags="--enable-gtk --enable-opengl --enable-virglrenderer --enable-spice \
         --disable-sdl --disable-docs --disable-werror"
     if [ "$reims" = 1 ]; then
@@ -993,10 +998,11 @@ do_qemu() {
     if [ "$gtk_present" = 1 ]; then
         qemu_conf_flags="$qemu_conf_flags -Dvmm_gtk=enabled"
     fi
+    local qemu_flags="$qemu_install_flags $qemu_conf_flags"
     if [ -f "$qbuild/build.ninja" ] &&
        { [ "$(cat "$qbuild/.vmm-prefix" 2>/dev/null)" != "$VMM_PREFIX" ] ||
          [ "$(cat "$qbuild/.vmm-source" 2>/dev/null)" != "$qreal" ] ||
-         [ "$(cat "$qbuild/.vmm-flags" 2>/dev/null)" != "$qemu_conf_flags" ]; }; then
+         [ "$(cat "$qbuild/.vmm-flags" 2>/dev/null)" != "$qemu_flags" ]; }; then
         note "qemu build settings changed; reconfiguring"
         rm -rf "$qbuild"
     fi
@@ -1004,17 +1010,23 @@ do_qemu() {
         mkdir -p "$qbuild"
         ( cd "$qbuild" && CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
             "$qsrc/configure" \
-            --prefix="$VMM_PREFIX" \
+            $qemu_install_flags \
             --target-list=x86_64-softmmu \
             $qemu_conf_flags )
         printf '%s\n' "$VMM_PREFIX" > "$qbuild/.vmm-prefix"
         printf '%s\n' "$qreal" > "$qbuild/.vmm-source"
-        printf '%s\n' "$qemu_conf_flags" > "$qbuild/.vmm-flags"
+        printf '%s\n' "$qemu_flags" > "$qbuild/.vmm-flags"
     fi
     CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
     ninja -C "$qbuild" -j "$jobs"
+    local qemu_dest="$VMM_BUILD/qemu-dest"
+    rm -rf "$qemu_dest"
     CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
-    ninja -C "$qbuild" install
+    DESTDIR="$qemu_dest" ninja -C "$qbuild" install
+    [ -d "$qemu_dest/usr" ] || die "qemu install tree missing at $qemu_dest/usr"
+    mkdir -p "$VMM_PREFIX"
+    cp -a "$qemu_dest/usr/." "$VMM_PREFIX/"
+    rm -rf "$qemu_dest"
 
     if [ "$reims" = 1 ]; then
         note "reims-vgpu runtime libs"
@@ -1075,14 +1087,14 @@ do_vm() {
 
     if [ -f "$build_dir/build.ninja" ]; then
         if ! meson setup --reconfigure "$build_dir" "$src" \
-                --prefix="$VMM_PREFIX" --buildtype=release; then
+                --prefix="$VMM_PREFIX" --buildtype=release -Dtests=disabled; then
             note "stale virt-manager build dir; recreating"
             rm -rf "$build_dir"
         fi
     fi
     if [ ! -f "$build_dir/build.ninja" ]; then
         meson setup "$build_dir" "$src" \
-            --prefix="$VMM_PREFIX" --buildtype=release ||
+            --prefix="$VMM_PREFIX" --buildtype=release -Dtests=disabled ||
             die "meson setup failed"
     fi
 

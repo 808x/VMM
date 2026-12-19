@@ -241,7 +241,7 @@ sync_one() {
                 VCPU_CORES) add_pair "$key" "s| cores='[0-9]*'| cores='$cur'|" ;;
                 VCPU_THREADS) add_pair "$key" "s| threads='[0-9]*'| threads='$cur'|" ;;
                 EMULATOR)   add_pair "$key" "s|<emulator>[^<]*</emulator>|<emulator>$cur</emulator>|" ;;
-                OVMF_CODE)  add_pair "$key" "s|<loader[^>]*>[^<]*</loader>|<loader readonly='yes' secure='yes' type='pflash' format='raw'>$cur</loader>|" ;;
+                OVMF_CODE)  add_pair "$key" "s|<loader\\([^>]*\\)>[^<]*</loader>|<loader\\1>$cur</loader>|" ;;
                 OVMF_VARS)  add_pair "$key" "s|template='[^']*' |template='$cur' |" ;;
                 OVMF_NVRAM) add_pair "$key" "s|<nvram\\([^>]*\\)>[^<]*</nvram>|<nvram\\1>$cur</nvram>|" ;;
                 MAC)        add_pair "$key" "s|<mac address='[^']*'/>|<mac address='$cur'/>|" ;;

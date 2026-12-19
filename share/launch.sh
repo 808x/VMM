@@ -26,9 +26,22 @@ if [ -d "$DIR/prefix" ]; then
     PREFIX="$(pwd)"
 fi
 # Extracted releases and moved prefixes carry a build-time path in their
-# wrappers and build.cfg; rewrite it in place on first launch.
+# wrappers and config.  Refresh generated files for the current location on
+# every launch instead of trusting where the prefix was originally built.
 if [ -x "$PREFIX/bin/vmm-relocate" ]; then
     "$PREFIX/bin/vmm-relocate" >/dev/null 2>&1 || true
+fi
+export PYTHONDONTWRITEBYTECODE=1
+
+# Make sure the session libvirtd is not holding prefix-specific environment.
+# If it has to be started, do so before prefix variables (cache/helpers) are
+# exported, so moving the prefix later cannot leave it creating old paths.
+if command -v virsh >/dev/null 2>&1; then
+    (
+        unset XDG_CACHE_HOME LD_LIBRARY_PATH PYTHONPATH GSETTINGS_SCHEMA_DIR
+        virsh -c qemu:///session version >/dev/null 2>&1 ||
+            { sleep 0.5; virsh -c qemu:///session version >/dev/null 2>&1; }
+    ) || true
 fi
 [ -f "$PREFIX/profile.conf" ] && . "$PREFIX/profile.conf"
 [ -n "${QEMU_GTK_REFRESH_RATE:-}" ] && export QEMU_GTK_REFRESH_RATE
@@ -63,7 +76,6 @@ mkdir -p "$XDG_CACHE_HOME" 2>/dev/null ||
 
 export GSETTINGS_SCHEMA_DIR="$PREFIX/share/glib-2.0/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
 export PYTHONPATH="$PREFIX/share/virt-manager${PYTHONPATH:+:$PYTHONPATH}"
-export LD_LIBRARY_PATH="$PREFIX/lib:$PREFIX/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 [ -x "$PREFIX/libexec/virgl_render_server" ] &&
     export RENDER_SERVER_EXEC_PATH="$PREFIX/libexec/virgl_render_server"
 

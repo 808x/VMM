@@ -183,7 +183,13 @@ if [ "$native_evdev" = 1 ]; then
     export VMM_GTK_GESTURES=0
 fi
 
-if [ -d "$PREFIX/qemu/share/qemu" ]; then
-    exec "$QEMU" "$@" -L "$PREFIX/qemu/share/qemu"
+qemu_datadir=""
+if [ -d "$PREFIX/share/qemu" ]; then
+    qemu_datadir="$PREFIX/share/qemu"
+elif [ -d "$PREFIX/qemu/share/qemu" ]; then
+    qemu_datadir="$PREFIX/qemu/share/qemu"
+fi
+if [ -n "$qemu_datadir" ]; then
+    exec "$QEMU" -L "$qemu_datadir" "$@"
 fi
 exec "$QEMU" "$@"

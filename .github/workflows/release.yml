@@ -42,6 +42,15 @@ jobs:
                VMM_PREFIX="/path/to/VMM" \
                VMM_STATE="$GITHUB_WORKSPACE/state" \
                bash tools/host/0001-deps.sh --install build,runtime
+          # QEMU 11.2's configure requires Python >= 3.12; bookworm ships 3.11.
+          # Keep system python3 for GI/virt-manager and add python3.12 for QEMU.
+          export UV_PYTHON_INSTALL_DIR=/usr/local/lib/vmm-python
+          export UV_CACHE_DIR=/tmp/uv-cache
+          /usr/local/lib/vmm-meson/bin/pip install --quiet uv
+          /usr/local/lib/vmm-meson/bin/uv python install 3.12
+          py312=$(/usr/local/lib/vmm-meson/bin/uv python find 3.12)
+          ln -sf "$py312" /usr/local/bin/python3.12
+          /usr/local/bin/python3.12 --version
           # Reims/vmm-gtk pin rust-toolchain.toml to this nightly, with -Zthreads.
           export CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
@@ -56,7 +65,7 @@ jobs:
             --qemu:bin=compile \
             --qemu:patch=reims,vmvga,gtk-egl,spice-gl,gtk-present,reims-gtk,virgl-gtk,vmvga-gtk,usb-trackpad,usb-kbdremap \
             --virtmgr:bin=compile \
-            --virtmgr:patch=menu-pciplug,menu-usbplug,menu-macos,gtk-embed \
+            --virtmgr:patch=menu-pciplug,menu-usbplug,menu-macos,gtk-embed,adaptive-paths \
             --ovmf:bin=compile \
             --ovmf:patch=nomessage,nosplash \
             --tool=xml,verify
@@ -66,6 +75,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -eu
+          export PYTHONDONTWRITEBYTECODE=1
           P=/path/to/VMM
           rm -rf "$P/state" "$P/cache" "$P/run" "$P/logs"
           mkdir -p "$P/state" "$P/run"
@@ -90,17 +100,37 @@ jobs:
           for lib in libgnutls.so.30 libpipewire-0.3.so.0 libpulse.so.0 libasound.so.2 \
                      liburing.so.2 libaio.so.1 libspice-server.so.1 libvirglrenderer.so.1 \
                      libusbredirparser.so.1 libslirp.so.0 libcacard.so.0 libfdt.so.1 \
-                     libusb-1.0.so.0 libepoxy.so.0 libgtk-3.so.0 libvulkan.so.1; do
+                     libusb-1.0.so.0 libepoxy.so.0 libgtk-3.so.0; do
             printf '%s\n' "$ldd_out" | grep -Fq "$lib" || {
               echo "QEMU missing expected runtime dependency: $lib" >&2
               exit 1
             }
           done
+          test -x "$P/bin/vmm-relocate"
           test -f "$P/lib/libvmm_gtk.so"
           "$P/bin/vmm-qemu" -version
           "$P/bin/vmm-qemu" -device reims-graphics-pci,help >/dev/null
           "$P/bin/vmm-qemu" -device usb-trackpad,help | grep -q 'evdev'
           "$P/bin/vmm-qemu" -device virtio-vga-gl,help | grep -q 'venus'
+          "$P/bin/virt-manager" --help >/dev/null
+          python3 - "$P" <<'PY'
+          import importlib
+          import sys
+
+          sys.path.insert(0, sys.argv[1] + "/share/virt-manager")
+          import libvirt
+          import libxml2
+          import requests
+          import gi
+
+          for ns, ver in (
+                  ("Gtk", "3.0"), ("GtkSource", "4"), ("Vte", "2.91"),
+                  ("GtkVnc", "2.0"), ("SpiceClientGtk", "3.0"),
+                  ("LibvirtGLib", "1.0"), ("Libosinfo", "1.0")):
+              gi.require_version(ns, ver)
+              importlib.import_module("gi.repository." + ns)
+          import virtinst
+          PY
 
           {
             printf '%s\n' \
@@ -121,8 +151,8 @@ jobs:
               'After extracting these files into a directory, run from that directory:' \
               '  ./launch.sh' \
               '' \
-              'launch.sh rewrites the build-time prefix paths automatically and' \
-              'defines the example domains on first launch. On AppArmor hosts it' \
+              'launch.sh refreshes generated path data for its current folder' \
+              'and defines the example domains on first launch. On AppArmor hosts it' \
               'prompts once for the libvirt policy rule; PCI passthrough users can' \
               'run sudo bin/vmm-host-tools once for the VFIO helper.' \
               '' \
@@ -144,8 +174,8 @@ jobs:
           set -eu
           NAME="vmm-prebuilt-${TAG}-x86_64-linux-gnu"
           tar -C /path/to/VMM -czf "$GITHUB_WORKSPACE/${NAME}.tar.gz" .
-          sha256sum "$GITHUB_WORKSPACE/${NAME}.tar.gz" \
-            > "$GITHUB_WORKSPACE/${NAME}.tar.gz.sha256"
+          (cd "$GITHUB_WORKSPACE" &&
+            sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
           echo "ASSET=${NAME}.tar.gz" >> "$GITHUB_ENV"
           echo "CHECKSUM=${NAME}.tar.gz.sha256" >> "$GITHUB_ENV"
 
@@ -166,17 +196,44 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: VMM prebuilt ${{ inputs.tag }} (x86_64 Linux)
           body: |
-            Prebuilt VMM x86_64 Linux prefix (contents at the archive root).
+            **VMM ${{ inputs.tag }} — portable VM manager for Linux (prebuilt x86_64 prefix)**
 
-            Extract the archive into a directory and run:
+            VMM bundles pinned QEMU 11.2.0, a patched virt-manager 5.1, OVMF and a curated patch stack for Windows, Linux and macOS guests. This release contains the ready-built prefix at the archive root — no source build required.
+
+            ### Quick start
+
+            Download `vmm-prebuilt-${{ inputs.tag }}-x86_64-linux-gnu.tar.gz` and its `.sha256` file, then:
 
             ```sh
+            sha256sum -c vmm-prebuilt-${{ inputs.tag }}-x86_64-linux-gnu.tar.gz.sha256
+            mkdir -p ~/VMM
+            tar -xzf vmm-prebuilt-${{ inputs.tag }}-x86_64-linux-gnu.tar.gz -C ~/VMM
+            cd ~/VMM
             ./launch.sh
             ```
 
-            The launcher rewrites the build-time prefix paths automatically and defines the example domains on first launch. On an AppArmor host it prompts once for the libvirt policy rule; PCI passthrough users can run `sudo bin/vmm-host-tools` once for the VFIO helper.
+            The first launch updates generated paths to wherever you extracted the archive, creates the example domains in session libvirt (`qemu:///session`), and opens virt-manager. VM disks are not included — attach your own images or create disks in virt-manager.
 
-            Built on Debian 12 (bookworm), glibc 2.36. Requires Linux x86_64 with KVM, session libvirt (`qemu:///session`), GTK3/Spice/Vulkan runtime libraries, and a Vulkan ICD. The Reims virtual GPU additionally requires Linux 7.2+ and `/dev/udmabuf` access; other VMM graphics paths do not. See `RELEASE-INFO.txt` inside the archive for details.
+            Run the first launch from a terminal: on Debian/Ubuntu with AppArmor enabled, VMM asks for your password once to add the local libvirt policy rule needed to start QEMU from that folder. Later launches do not need sudo. PCI passthrough users can optionally run `sudo bin/vmm-host-tools` once to install the VFIO helper.
+
+            ### What's included
+
+            - QEMU 11.2.0 with the full VMM patch set: VMware SVGA 3D + DXVK, virtio-gpu/Venus, Reims virtual GPU, the GTK Vulkan presenter, USB Precision/Apple trackpad support and macOS keyboard remapping
+            - Patched virt-manager 5.1.0 with embedded console, PCI/USB hotplug menus and macOS keys
+            - OVMF firmware, virglrenderer, DXVK native, Reims and vmm-gtk runtime libraries
+            - Built on Debian 12 (bookworm), glibc 2.36
+
+            ### Requirements
+
+            - x86_64 Linux with KVM (`/dev/kvm`) and the libvirt session daemon
+            - GTK3 desktop on X11 or XWayland, Python 3 with PyGObject, spice-gtk, libvirt/libvirt-glib GI typelibs, and a working Vulkan driver + loader
+            - **Reims virtual GPU (macOS guests):** host Linux 7.2 or later and `/dev/udmabuf` access. The vmvga/DXVK, virtio/Venus and GTK presenter paths do not require Linux 7.2.
+
+            Runtime desktop packages are not bundled; the repository README lists them. No Apple firmware, ROMs or macOS images are included — bring your own install media.
+
+            Source, issue tracker and full setup notes: https://github.com/808x/VMM/tree/${{ inputs.tag }}
+
+            See `RELEASE-INFO.txt` inside the archive for a summary. If something fails, please include your distro, kernel version, GPU/Vulkan driver and the relevant VM log.
           files: |
             ${{ env.ASSET }}
             ${{ env.CHECKSUM }}
