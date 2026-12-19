@@ -56,6 +56,23 @@ record_new_deps() {
 
 pkg_missing=()
 pkg_check() { pkg-config --exists "$1" 2>/dev/null || pkg_missing+=("$1"); }
+pkg_check_min() {
+    local pkg="$1" min="$2" ver
+    ver=$(pkg-config --modversion "$pkg" 2>/dev/null) || {
+        pkg_missing+=("$pkg>=$min")
+        return
+    }
+    [ "$(printf '%s\n%s\n' "$min" "$ver" | sort -V | head -1)" = "$min" ] ||
+        pkg_missing+=("$pkg>=$min")
+}
+
+meson_version_ok() {
+    local ver
+    command -v meson >/dev/null 2>&1 || return 1
+    ver=$(meson --version 2>/dev/null | head -n1)
+    [ -n "$ver" ] &&
+        [ "$(printf '%s\n%s\n' 1.6.0 "$ver" | sort -V | head -1)" = 1.6.0 ]
+}
 
 gi_check() {
     python3 - "$1" <<'PY' 2>/dev/null || pkg_missing+=("python:gi")
@@ -70,13 +87,24 @@ PY
 
 deps_check() {
     local c
-    for c in git curl tar meson ninja pkg-config python3 gcc rst2man; do
+    for c in git curl tar ninja pkg-config python3 gcc rst2man cmake patchelf; do
         command -v "$c" >/dev/null 2>&1 || pkg_missing+=("cmd:$c")
     done
-    for p in glib-2.0 gtk+-3.0 spice-protocol spice-server gbm libdrm epoxy \
-             x11 vulkan libusb-1.0 libevdev pciaccess sdl3 sdl2 glfw3; do
+    meson_version_ok || pkg_missing+=("cmd:meson>=1.6")
+    pkg_check_min glib-2.0 2.66.0
+    pkg_check_min gtk+-3.0 3.22.0
+    pkg_check_min spice-protocol 0.14.3
+    pkg_check_min spice-server 0.15.0
+    pkg_check_min gnutls 3.7.5
+    pkg_check_min libpipewire-0.3 0.3.60
+    pkg_check_min liburing 0.3
+    for p in gbm libdrm epoxy x11 vulkan libusb-1.0 libevdev pciaccess \
+             libpulse alsa libusbredirparser-0.5 slirp libcacard libfdt \
+             libzstd libpng libjpeg libsasl2 libudev pixman-1 sdl2 glfw3; do
         pkg_check "$p"
     done
+    printf '#include <libaio.h>\n' | gcc -E - >/dev/null 2>&1 ||
+        pkg_missing+=("hdr:libaio")
     gi_check ""
     python3 -c 'import yaml' 2>/dev/null || pkg_missing+=("python:yaml")
 }
@@ -124,6 +152,7 @@ have_lib() {
 # sonames and GI typelibs rather than -dev pkg-config files.
 runtime_deps_check() {
     command -v python3 >/dev/null 2>&1 || pkg_missing+=("cmd:python3")
+    command -v free >/dev/null 2>&1 || pkg_missing+=("cmd:free")
     if ! command -v libvirtd >/dev/null 2>&1 &&
        [ ! -x /usr/sbin/libvirtd ] && [ ! -x /usr/bin/libvirtd ]; then
         pkg_missing+=("libvirtd")
@@ -133,14 +162,22 @@ runtime_deps_check() {
     cache=$(ld_cache) || cache=""
     for so in libgtk-3.so.0 libspice-client-gtk-3.0.so.5 \
               libgtksourceview-4.so.0 libvte-2.91.so.0 libvulkan.so.1 \
-              libdrm.so.2 libevdev.so.2 libepoxy.so.0 libSDL2-2.0.so.0 libSDL3.so.0 \
-              libglfw.so.3 libvirt.so.0; do
+              libdrm.so.2 libevdev.so.2 libepoxy.so.0 libSDL2-2.0.so.0 \
+              libglfw.so.3 libvirt.so.0 libgnutls.so.30 libpipewire-0.3.so.0 \
+              libpulse.so.0 libasound.so.2 liburing.so.2; do
         if [ -n "$cache" ]; then
             printf '%s\n' "$cache" | grep -Fq "$so" || pkg_missing+=("lib:$so")
         else
             have_lib "$so" || pkg_missing+=("lib:$so")
         fi
     done
+    if [ -n "$cache" ]; then
+        printf '%s\n' "$cache" | grep -Eq 'libaio\.so\.1(t64)?' ||
+            pkg_missing+=("lib:libaio")
+    else
+        have_lib libaio.so.1 || have_lib libaio.so.1t64 ||
+            pkg_missing+=("lib:libaio")
+    fi
 }
 
 missing_count() {
@@ -154,6 +191,21 @@ missing_count() {
     printf '%s' "${#pkg_missing[@]}"
 }
 
+ensure_meson_for_build() {
+    meson_version_ok && return 0
+    local venv=/usr/local/lib/vmm-meson
+    note "installing Meson >= 1.6 in $venv"
+    as_root rm -rf "$venv"
+    as_root python3 -m venv "$venv" ||
+        die "cannot create Meson venv; install python3-venv or Meson >= 1.6 manually"
+    as_root env PIP_DISABLE_PIP_VERSION_CHECK=1 \
+        "$venv/bin/python3" -m pip install --quiet 'meson>=1.6' ||
+        die "cannot install Meson >= 1.6 in $venv"
+    as_root ln -sf "$venv/bin/meson" /usr/local/bin/meson
+    hash -r 2>/dev/null || true
+    meson_version_ok || die "Meson >= 1.6 installation failed"
+}
+
 install_build_deps() {
     local id pkgs before after
     id=$(distro_id)
@@ -161,33 +213,44 @@ install_build_deps() {
     case "$id" in
         *arch*)
             pkgs="base-devel git curl meson ninja pkgconf python gobject-introspection
-                  gtk3 spice-protocol spice spice-gtk libusb libevdev libpciaccess libdrm libepoxy
+                  gtk3 spice-protocol spice spice-gtk gnutls pipewire libpulse alsa-lib
+                  libusb libusbredir libevdev libpciaccess libdrm libepoxy
+                  liburing libaio libslirp libcacard dtc zstd libpng libjpeg-turbo libsasl
                   mesa vulkan-icd-loader vulkan-headers libx11 libxkbcommon gettext
                   libxml2 python-gobject python-cairo python-yaml libvirt libvirt-glib python-docutils
-                  gtksourceview4 vte3 nasm acpica sdl3 sdl2 glfw glslang"
+                  gtksourceview4 vte3 nasm acpica sdl3 sdl2 glfw glslang cmake patchelf procps-ng"
             ;;
         *debian*|*ubuntu*)
-            pkgs="build-essential git curl meson ninja-build pkg-config python3 python3-venv
+            pkgs="build-essential git curl meson ninja-build pkg-config python3 python3-venv python3-pip
                   libglib2.0-dev libgtk-3-dev libspice-protocol-dev libspice-server-dev
-                  libusb-1.0-0-dev libevdev-dev libpciaccess-dev libdrm-dev libepoxy-dev libgbm-dev
-                  libvulkan-dev libx11-dev libxkbcommon-dev gettext libxml2-dev
-                  python3-gi python3-cairo python3-yaml gir1.2-gtk-3.0 gir1.2-libvirt-glib-1.0
-                  gir1.2-spiceclientgtk-3.0 libvirt-daemon-system libvirt-clients
-                  gir1.2-gtksource-4 gir1.2-vte-2.91 python3-docutils nasm acpica-tools
-                  libsdl3-dev libsdl2-dev libglfw3-dev glslang-tools"
+                  libgnutls28-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev
+                  libusb-1.0-0-dev libusbredirparser-dev libevdev-dev libpciaccess-dev
+                  libdrm-dev libepoxy-dev libgbm-dev liburing-dev libaio-dev libslirp-dev
+                  libcacard-dev libfdt-dev libpixman-1-dev libzstd-dev libpng-dev libjpeg-dev
+                  libsasl2-dev zlib1g-dev libvulkan-dev libx11-dev libxkbcommon-dev
+                  gettext libxml2-dev python3-gi python3-cairo python3-yaml
+                  gir1.2-gtk-3.0 gir1.2-libvirt-glib-1.0 gir1.2-spiceclientgtk-3.0
+                  libvirt-daemon-system libvirt-clients gir1.2-gtksource-4 gir1.2-vte-2.91
+                  python3-docutils nasm acpica-tools libsdl2-dev libglfw3-dev
+                  glslang-tools cmake patchelf procps"
             ;;
         *fedora*|*rhel*|*centos*)
             pkgs="gcc gcc-c++ git curl meson ninja-build pkgconf python3-devel glib2-devel
-                  gtk3-devel spice-protocol-devel spice-server-devel libusb1-devel
-                  libevdev-devel libpciaccess-devel libdrm-devel libepoxy-devel mesa-libgbm-devel
+                  gtk3-devel spice-protocol-devel spice-server-devel gnutls-devel
+                  pipewire-devel pulseaudio-libs-devel alsa-lib-devel libusb1-devel
+                  libusbredir-devel libevdev-devel libpciaccess-devel libdrm-devel
+                  libepoxy-devel mesa-libgbm-devel liburing-devel libaio-devel libslirp-devel
+                  libcacard-devel libfdt-devel pixman-devel libzstd-devel libpng-devel
+                  libjpeg-turbo-devel cyrus-sasl-devel systemd-devel
                   vulkan-loader-devel libX11-devel libxkbcommon-devel gettext
                   libxml2-devel python3-gobject python3-cairo python3-pyyaml libvirt-devel
                   libvirt-glib-devel gtksourceview4 python3-docutils nasm acpica-tools
-                  SDL3-devel SDL2-devel glfw-devel glslang"
+                  SDL2-devel glfw-devel glslang cmake patchelf procps-ng"
             ;;
         *) die "unknown distro; install meson, gtk3, spice, virgl and python-gi manually" ;;
     esac
     pkg_install "$pkgs" "unknown distro; install meson, gtk3, spice, virgl and python-gi manually"
+    ensure_meson_for_build
     after=$(pkg_snapshot)
     record_new_deps "$before" "$after" "$deps_state" "deps"
 }
@@ -201,7 +264,8 @@ install_runtime_deps() {
             pkgs="python python-gobject python-cairo gtk3 spice-gtk libusb libevdev
                   libpciaccess libdrm libepoxy mesa vulkan-icd-loader libx11
                   libxkbcommon libxml2 libvirt libvirt-glib gtksourceview4 vte3
-                  sdl3 sdl2 glfw pixman zlib libslirp"
+                  sdl3 sdl2 glfw pixman zlib libslirp gnutls pipewire libpulse
+                  alsa-lib liburing libaio procps-ng"
             ;;
         *debian*|*ubuntu*)
             pkgs="python3 python3-gi python3-cairo gir1.2-gtk-3.0
@@ -209,15 +273,16 @@ install_runtime_deps() {
                   gir1.2-gtksource-4 gir1.2-vte-2.91 libgtk-3-0
                   libspice-client-gtk-3.0-5 libusb-1.0-0 libevdev2 libpciaccess0 libdrm2
                   libepoxy0 libgbm1 libvulkan1 libx11-6 libxkbcommon0 libxml2
-                  libvirt-daemon-system libvirt-clients libsdl3-0 libsdl2-2.0-0
-                  libglfw3 libpixman-1-0 libslirp0 zlib1g"
+                  libvirt-daemon-system libvirt-clients libsdl2-2.0-0
+                  libglfw3 libpixman-1-0 libslirp0 zlib1g procps"
             ;;
         *fedora*|*rhel*|*centos*)
             pkgs="python3 python3-gobject python3-cairo gtk3 spice-gtk libusb1 libevdev
                   libpciaccess libdrm libepoxy mesa-libgbm vulkan-loader libX11
                   libxkbcommon libxml2 libvirt libvirt-daemon-kvm
                   libvirt-daemon-config-network libvirt-glib gtksourceview4
-                  vte291 SDL2 SDL3 glfw pixman zlib libslirp"
+                  vte291 SDL2 glfw pixman zlib libslirp gnutls pipewire-libs
+                  pulseaudio-libs alsa-lib liburing libaio procps-ng"
             ;;
         *) die "unknown distro; install GTK3, python3-gi, libvirt and Vulkan manually" ;;
     esac

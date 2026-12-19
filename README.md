@@ -62,9 +62,26 @@ The first launch defines the example domains from their templates and records th
 Useful things to know:
 
 - Re-running `./install.sh` skips components whose patch/lock stamps have not changed. `VMM_FORCE_BUILD=1` forces a rebuild.
-- `./install.sh --prefix=/some/dir` installs the prefix elsewhere. If you move a prefix manually, run `bin/vmm-relocate` inside it; `vmm-define --sync` refreshes the domains.
+- `./install.sh --prefix=/some/dir` installs the prefix elsewhere. `launch.sh` relocates a moved or extracted prefix automatically; `bin/vmm-relocate` also does it manually. `vmm-define --sync` refreshes the domains.
 - Host-global helpers (VFIO rule, sudoers, udev, AppArmor) are installed once. After moving the prefix, refresh them with `sudo <prefix>/bin/vmm-host-tools`.
-- `./prefix/launch.sh` never needs sudo.
+- `./prefix/launch.sh` normally runs without sudo. On an AppArmor host, a freshly extracted release asks once for the libvirt policy rule (`sudo bin/vmm-host-tools --libvirt-only`).
+
+### Prebuilt release
+
+Published GitHub releases attach the built `prefix/` contents directly as
+`vmm-prebuilt-<tag>-x86_64-linux-gnu.tar.gz`. It is built on Debian 12
+(bookworm, glibc 2.36). Extract the archive into a directory and run:
+
+```sh
+./launch.sh
+```
+
+The launcher rewrites the build-time prefix paths automatically on first
+run. On an AppArmor host it also prompts once for the libvirt policy rule;
+PCI passthrough users can run `sudo bin/vmm-host-tools` once for the VFIO
+helper. The archive includes the compiled QEMU, virglrenderer, DXVK, Reims,
+vmm-gtk, virt-manager and OVMF, but not the source tree or VM disk images.
+Runtime desktop packages and a Vulkan ICD still come from your distro.
 
 ### Unattended install
 
@@ -120,8 +137,9 @@ Patch flags are the names shown by `./install.sh --list-patches`. Dependencies a
 ## Requirements
 
 - Linux with KVM and the libvirt **session** daemon (`qemu:///session`).
+- The Reims virtual GPU (`reims` / `reims-gtk`) additionally requires Linux **7.2 or later** on the host. On older kernels only the Reims device is rejected; the other display paths still work.
 - Runtime: Python 3 with PyGObject, GTK 3, spice-gtk, X11 or XWayland, and a Vulkan ICD.
-- Building: meson, ninja, a C/C++ compiler, pkg-config, and the GTK/SPICE/virgl development headers.
+- Building: meson, ninja, a C/C++ compiler, pkg-config, and the GTK/SPICE/virgl development headers. The GitHub release build uses Debian 12 (glibc 2.36) as its compatibility floor.
 - The optional `reims` patch and the common `vmm-gtk` GTK presenter library (used by `gtk-present`, `virgl-gtk`, `vmvga-gtk` and `reims-gtk`) build Rust components from source. They need `cargo`/Rust and network access on the first build; set `VMM_REIMS_TARBALL` or `VMM_GTK_PRESENT_TARBALL` to use a prebuilt tarball instead. The common presenter is pulled in automatically with any of those direct-scanout patches.
 - Compiling OVMF fetches the pinned edk2 snapshot and its build submodules when the QEMU archive does not include them; the bundled prebuilt OVMF option avoids that download.
 
@@ -136,7 +154,7 @@ On Debian and Fedora families, `--tool=deps` (or `deps` on the HOST page) instal
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `reims` | no | Reims virtual GPU (PCI); requires the Reims library built from source (or `VMM_REIMS_TARBALL`). |
+| `reims` | no | Reims virtual GPU (PCI); requires the Reims library built from source (or `VMM_REIMS_TARBALL`) and Linux 7.2+ at runtime. |
 | `reims-gtk` | no | Draw Reims frames directly into QEMU's GTK widget without EGL readback. Depends on `reims`; the common GTK presenter plumbing is selected automatically. |
 
 **Windows**
@@ -250,6 +268,7 @@ prefix/
 
 ## Notes and limitations
 
+- The Reims virtual GPU requires Linux 7.2 or later on the host (`/dev/udmabuf` access is also needed). On older kernels QEMU rejects only the Reims device; vmvga, virgl, the common GTK presenter and the other VMs are unaffected.
 - Windows guest audio uses emulated Intel HDA and can crackle under heavy host CPU load; passing through a USB audio device is the reliable workaround.
 - Trackpad gestures require session libvirt. System-mode libvirt gives QEMU a private `/dev`, so the evdev trackpad is unavailable there.
 - The macOS template keeps `Recovery.img` attached as an auxiliary SATA disk; the recovery volume may appear mounted in macOS, but removing it can leave the VM stuck at the Apple boot logo.

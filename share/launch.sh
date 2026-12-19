@@ -25,6 +25,11 @@ if [ -d "$DIR/prefix" ]; then
     cd "$DIR/prefix" || exit 1
     PREFIX="$(pwd)"
 fi
+# Extracted releases and moved prefixes carry a build-time path in their
+# wrappers and build.cfg; rewrite it in place on first launch.
+if [ -x "$PREFIX/bin/vmm-relocate" ]; then
+    "$PREFIX/bin/vmm-relocate" >/dev/null 2>&1 || true
+fi
 [ -f "$PREFIX/profile.conf" ] && . "$PREFIX/profile.conf"
 [ -n "${QEMU_GTK_REFRESH_RATE:-}" ] && export QEMU_GTK_REFRESH_RATE
 [ -n "${VK_DRIVER_FILES:-}" ] && export VK_DRIVER_FILES
@@ -100,9 +105,31 @@ if [ ! -x "$PREFIX/bin/qemu-system-x86_64" ] &&
     echo "launch: no QEMU configured; run ./install.sh --qemu:bin=compile" >&2
 fi
 
-# Sync profile values into existing domains; never rebuild from templates.
+# On AppArmor hosts libvirt cannot execute a QEMU binary from a new prefix
+# until its local rule includes it. Offer the one-time host setup on first run.
+if [ "$(id -u)" != 0 ] &&
+   [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null || true)" = Y ] &&
+   [ -d /etc/apparmor.d ] && [ -x "$PREFIX/bin/vmm-host-tools" ] &&
+   ! grep -qF "\"$PREFIX/**\"" /etc/apparmor.d/local/abstractions/libvirt-qemu 2>/dev/null; then
+    if [ -t 0 ] && command -v sudo >/dev/null 2>&1; then
+        echo "launch: one-time libvirt/AppArmor setup for $PREFIX" >&2
+        sudo "$PREFIX/bin/vmm-host-tools" --libvirt-only ||
+            echo "launch: host setup failed; VMs may not start" >&2
+    else
+        echo "launch: AppArmor is not configured for $PREFIX; run: sudo $PREFIX/bin/vmm-host-tools --libvirt-only" >&2
+    fi
+fi
+
+# On the first launch of a fresh profile, define the example domains. Later
+# launches only sync values into already-defined domains.
 if [ -z "${VMM_NO_SYNC:-}" ] && [ -x "$PREFIX/bin/vmm-define" ] &&
    [ -f "$PREFIX/profile.conf" ] && command -v virsh >/dev/null 2>&1; then
+    if domains=$(virsh -c qemu:///session list --all --name 2>/dev/null) &&
+       [ -z "$domains" ] &&
+       grep -qE '^[[:space:]]*UUID=""' "$PREFIX/profile.conf"; then
+        "$PREFIX/bin/vmm-define" --define ||
+            echo "launch: could not define example domains; continuing" >&2
+    fi
     "$PREFIX/bin/vmm-define" --sync ||
         echo "launch: profile sync failed; continuing" >&2
 fi

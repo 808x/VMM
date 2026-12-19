@@ -1,0 +1,182 @@
+name: Prebuilt prefix release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        type: string
+      publish:
+        description: 'Publish the GitHub release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:bookworm
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 300
+    steps:
+      - name: Bootstrap container
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git curl ca-certificates sudo bash xz-utils procps
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies and Rust toolchain
+        run: |
+          set -eu
+          sudo env VMM_ROOT="$GITHUB_WORKSPACE" \
+               VMM_PREFIX="/path/to/VMM" \
+               VMM_STATE="$GITHUB_WORKSPACE/state" \
+               bash tools/host/0001-deps.sh --install build,runtime
+          # Reims/vmm-gtk pin rust-toolchain.toml to this nightly, with -Zthreads.
+          export CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --no-modify-path --profile minimal --default-toolchain nightly-2026-11-03
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build the prefix
+        run: |
+          set -eu
+          ./install.sh \
+            --prefix=/path/to/VMM \
+            --qemu:bin=compile \
+            --qemu:patch=reims,vmvga,gtk-egl,spice-gl,gtk-present,reims-gtk,virgl-gtk,vmvga-gtk,usb-trackpad,usb-kbdremap \
+            --virtmgr:bin=compile \
+            --virtmgr:patch=menu-pciplug,menu-usbplug,menu-macos,gtk-embed \
+            --ovmf:bin=compile \
+            --ovmf:patch=nomessage,nosplash \
+            --tool=xml,verify
+
+      - name: Scrub runtime state and prepare release prefix
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -eu
+          P=/path/to/VMM
+          rm -rf "$P/state" "$P/cache" "$P/run" "$P/logs"
+          mkdir -p "$P/state" "$P/run"
+          find "$P" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+          find "$P" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete 2>/dev/null || true
+          cp -f "$GITHUB_WORKSPACE/share/examples/profile.conf.in" "$P/profile.conf"
+
+          # Bookworm's libaio SONAME is libaio.so.1; Debian 13/Ubuntu 24.04
+          # renamed the package/soname to libaio.so.1t64. Carry the old name
+          # in prefix/lib so one glibc-2.36 build loads on newer distros too.
+          libaio=$(LD_LIBRARY_PATH= ldd "$P/bin/qemu-system-x86_64" |
+            awk '/libaio\.so\.1 =>/ { print $3; exit }')
+          [ -n "$libaio" ] || {
+            echo 'QEMU did not link libaio; refusing to publish without Linux AIO' >&2
+            exit 1
+          }
+          install -m 0644 "$(readlink -f "$libaio")" "$P/lib/libaio.so.1"
+
+          # Verify the full feature set actually linked in this clean build.
+          ldd_out=$(LD_LIBRARY_PATH="$P/lib:$P/lib/x86_64-linux-gnu" \
+            ldd "$P/bin/qemu-system-x86_64")
+          for lib in libgnutls.so.30 libpipewire-0.3.so.0 libpulse.so.0 libasound.so.2 \
+                     liburing.so.2 libaio.so.1 libspice-server.so.1 libvirglrenderer.so.1 \
+                     libusbredirparser.so.1 libslirp.so.0 libcacard.so.0 libfdt.so.1 \
+                     libusb-1.0.so.0 libepoxy.so.0 libgtk-3.so.0 libvulkan.so.1; do
+            printf '%s\n' "$ldd_out" | grep -Fq "$lib" || {
+              echo "QEMU missing expected runtime dependency: $lib" >&2
+              exit 1
+            }
+          done
+          test -f "$P/lib/libvmm_gtk.so"
+          "$P/bin/vmm-qemu" -version
+          "$P/bin/vmm-qemu" -device reims-graphics-pci,help >/dev/null
+          "$P/bin/vmm-qemu" -device usb-trackpad,help | grep -q 'evdev'
+          "$P/bin/vmm-qemu" -device virtio-vga-gl,help | grep -q 'venus'
+
+          {
+            printf '%s\n' \
+              'VMM prebuilt prefix' \
+              "Tag: $TAG" \
+              "Source: https://github.com/808x/VMM/tree/${GITHUB_SHA}" \
+              "Commit: ${GITHUB_SHA}" \
+              'Built for: Linux x86_64' \
+              'Built on: Debian 12 (bookworm), glibc 2.36' \
+              '' \
+              'Requirements:' \
+              '  Linux x86_64 with KVM and session libvirt (qemu:///session),' \
+              '  GTK3/Spice/Vulkan desktop stack and the distro runtime libraries' \
+              '  listed in the repository README.' \
+              '  Reims virtual GPU additionally requires Linux 7.2 or later and' \
+              '  /dev/udmabuf access. Other VMM graphics paths do not need 7.2.' \
+              '' \
+              'After extracting these files into a directory, run from that directory:' \
+              '  ./launch.sh' \
+              '' \
+              'launch.sh rewrites the build-time prefix paths automatically and' \
+              'defines the example domains on first launch. On AppArmor hosts it' \
+              'prompts once for the libvirt policy rule; PCI passthrough users can' \
+              'run sudo bin/vmm-host-tools once for the VFIO helper.' \
+              '' \
+              'The matching source and patches are in the repository at the commit above.'
+          } > "$P/RELEASE-INFO.txt"
+
+          # The build prefix is /path/to/VMM; vmm-relocate after extraction
+          # rewrites those paths to wherever the files are unpacked.
+          if grep -RIl --binary-files=without-match "$GITHUB_WORKSPACE" "$P" 2>/dev/null |
+             grep -q .; then
+            echo 'build workspace path leaked into prefix text files' >&2
+            exit 1
+          fi
+
+      - name: Package
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -eu
+          NAME="vmm-prebuilt-${TAG}-x86_64-linux-gnu"
+          tar -C /path/to/VMM -czf "$GITHUB_WORKSPACE/${NAME}.tar.gz" .
+          sha256sum "$GITHUB_WORKSPACE/${NAME}.tar.gz" \
+            > "$GITHUB_WORKSPACE/${NAME}.tar.gz.sha256"
+          echo "ASSET=${NAME}.tar.gz" >> "$GITHUB_ENV"
+          echo "CHECKSUM=${NAME}.tar.gz.sha256" >> "$GITHUB_ENV"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vmm-prebuilt-${{ inputs.tag }}-x86_64-linux-gnu
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.CHECKSUM }}
+          if-no-files-found: error
+
+      - name: Publish
+        if: ${{ inputs.publish }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: VMM prebuilt ${{ inputs.tag }} (x86_64 Linux)
+          body: |
+            Prebuilt VMM x86_64 Linux prefix (contents at the archive root).
+
+            Extract the archive into a directory and run:
+
+            ```sh
+            ./launch.sh
+            ```
+
+            The launcher rewrites the build-time prefix paths automatically and defines the example domains on first launch. On an AppArmor host it prompts once for the libvirt policy rule; PCI passthrough users can run `sudo bin/vmm-host-tools` once for the VFIO helper.
+
+            Built on Debian 12 (bookworm), glibc 2.36. Requires Linux x86_64 with KVM, session libvirt (`qemu:///session`), GTK3/Spice/Vulkan runtime libraries, and a Vulkan ICD. The Reims virtual GPU additionally requires Linux 7.2+ and `/dev/udmabuf` access; other VMM graphics paths do not. See `RELEASE-INFO.txt` inside the archive for details.
+          files: |
+            ${{ env.ASSET }}
+            ${{ env.CHECKSUM }}
