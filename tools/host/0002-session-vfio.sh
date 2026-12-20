@@ -11,13 +11,13 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../lib.sh"
 
 root=$(vmm_root)
-prefix=$(vmm_prefix)
-tools="$prefix/bin/vmm-host-tools"
+target=$(vmm_target)
+tools="$target/bin/vmm-host-tools"
 [ -x "$tools" ] || tools="$root/share/bin/vmm-host-tools"
-[ -x "$tools" ] || die "vmm-host-tools is not present in prefix or source tree"
-helper="$prefix/libexec/vmm-vfio-ctl"
+[ -x "$tools" ] || die "vmm-host-tools is not present in target or source tree"
+helper="$target/libexec/vmm-vfio-ctl"
 [ -f "$helper" ] || helper="$root/share/bin/vmm-vfio-ctl"
 
 note "installing vfio helper (host-global, opt-in)"
-VMM_PREFIX="$prefix" VMM_VFIO_HELPER="$helper" "$tools" --vfio-only
+VMM_TARGET="$target" VMM_VFIO_HELPER="$helper" "$tools" --vfio-only
 note "vfio helper installed; this grants libvirt-group users device control"

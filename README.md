@@ -4,7 +4,7 @@
 
 ## What is VMM?
 
-VMM is a reproducible source-and-patch build of QEMU, virt-manager and OVMF with a hand-curated patch set rigorously tested for production stability. One installer assembles everything into a relocatable `prefix/` directory. It does not ship disks or operating-system images and it does not change system-wide libvirt domains — everything runs under your user session (`qemu:///session`).
+VMM is a reproducible source-and-patch build of QEMU, virt-manager and OVMF with a hand-curated patch set rigorously tested for production stability. One installer assembles everything into a relocatable `target/` directory. It does not ship disks or operating-system images and it does not change system-wide libvirt domains — everything runs under your user session (`qemu:///session`).
 
 Out of the box there are templates for **Windows 11**, **CachyOS (Linux)** and **macOS**, with sane virtual hardware and the VMM niceties already wired up. Edit the templates or profiles to match your own disks and preferences.
 
@@ -54,21 +54,21 @@ cd VMM
 Once the build finishes, start the desktop:
 
 ```sh
-./prefix/launch.sh
+./target/launch.sh
 ```
 
-The first launch defines the example domains from their templates and records their UUIDs in `prefix/profile.conf`. Existing domains are left alone, and their disks are never created for you — attach your own disk images or install media in virt-manager.
+The first launch defines the example domains from their templates and records their UUIDs in `target/profile.conf`. Existing domains are left alone, and their disks are never created for you — attach your own disk images or install media in virt-manager.
 
 Useful things to know:
 
 - Re-running `./install.sh` skips components whose patch/lock stamps have not changed. `VMM_FORCE_BUILD=1` forces a rebuild.
-- `./install.sh --prefix=/some/dir` installs the prefix elsewhere. `launch.sh` relocates a moved or extracted prefix automatically; `bin/vmm-relocate` also does it manually. `vmm-define --sync` refreshes the domains.
-- Host-global helpers (VFIO rule, sudoers, udev, AppArmor) are installed once. After moving the prefix, refresh them with `sudo <prefix>/bin/vmm-host-tools`.
-- `./prefix/launch.sh` normally runs without sudo. On an AppArmor host, a freshly extracted release asks once for the libvirt policy rule (`sudo bin/vmm-host-tools --libvirt-only`).
+- `./install.sh --target=/some/dir` installs the target elsewhere. `launch.sh` relocates a moved or extracted target automatically; `bin/vmm-relocate` also does it manually. `vmm-define --sync` refreshes the domains.
+- Host-global helpers (VFIO rule, sudoers, udev, AppArmor) are installed once. After moving the target, refresh them with `sudo <target>/bin/vmm-host-tools`.
+- `./target/launch.sh` normally runs without sudo. On an AppArmor host, a freshly extracted release asks once for the libvirt policy rule (`sudo bin/vmm-host-tools --libvirt-only`).
 
 ### Prebuilt release
 
-Published GitHub releases attach the built `prefix/` contents directly as
+Published GitHub releases attach the built `target/` contents directly as
 `vmm-prebuilt-<tag>-x86_64-linux-gnu.tar.gz`. It is built on Debian 12
 (bookworm, glibc 2.36). Extract the archive into a directory and run:
 
@@ -106,7 +106,7 @@ Check a selection without changing anything:
 
 ### Profiles and syncing
 
-`profile.conf` in the prefix is plain bash: global settings plus one function per VM. Three states control each field:
+`profile.conf` in the target is plain bash: global settings plus one function per VM. Three states control each field:
 
 ```bash
 vm_windows() {
@@ -156,7 +156,7 @@ sudo apt install python3 python3-gi python3-gi-cairo python3-cairo \
   libgtk-3-0 libspice-client-gtk-3.0-5 libpipewire-0.3-0 libusb-1.0-0 \
   libdrm2 libepoxy0 libgbm1 libvulkan1 libx11-6 libxkbcommon0 libxml2 \
   libvirt-daemon-system libvirt-clients libpixman-1-0 libslirp0 zlib1g \
-  procps mesa-vulkan-drivers
+  passt mesa-vulkan-drivers
 ```
 
 On Arch Linux:
@@ -167,7 +167,7 @@ sudo pacman -S --needed python python-gobject python-cairo python-requests \
   vulkan-icd-loader libx11 libxkbcommon libxml2 libvirt libvirt-glib gtk-vnc \
   libosinfo gtksourceview4 vte3 libcacard dtc pixman zlib libslirp gnutls \
   pipewire libpulse alsa-lib liburing libaio zstd libpng libjpeg-turbo libsasl \
-  procps-ng
+  passt
 ```
 
 Install the Vulkan ICD for your GPU as well (for example `vulkan-intel`, `vulkan-radeon`, `vulkan-nouveau`, or your vendor's driver).
@@ -181,8 +181,8 @@ sudo dnf install python3 python3-gobject python3-cairo python3-libvirt \
   vulkan-loader libX11 libxkbcommon libxml2 libvirt libvirt-daemon-kvm \
   libvirt-daemon-config-network libvirt-glib gtksourceview4 vte291 pixman zlib \
   libslirp gnutls pipewire-libs pulseaudio-libs alsa-lib liburing libaio \
-  libcacard libfdt cyrus-sasl-lib libpng libjpeg-turbo libzstd procps-ng \
-  mesa-vulkan-drivers
+  libcacard libfdt cyrus-sasl-lib libpng libjpeg-turbo libzstd \
+  passt mesa-vulkan-drivers
 ```
 
 ## What's included
@@ -235,7 +235,7 @@ Presentation dependencies are explicit and layered: `reims-gtk`, `virgl-gtk` and
 | `menu-usbplug` | yes | USB hotplug menu with a live device cache. |
 | `menu-macos` | yes | Translate macOS Send Key combos to the physical keys QEMU expects, plus shutdown/restart keys. |
 | `gtk-embed` | yes | Embed QEMU's GTK window in the console viewport and match the guest video mode to the console size. |
-| `adaptive-paths` | yes | Derive installed virt-manager data paths from the prefix's runtime location so moved/renamed prefixes keep working without rewriting. |
+| `adaptive-paths` | yes | Derive installed virt-manager data paths from the target's runtime location so moved/renamed targets keep working without rewriting. |
 
 **OVMF patches**
 
@@ -250,9 +250,9 @@ Presentation dependencies are explicit and layered: `reims-gtk`, `virgl-gtk` and
 | --- | --- | --- |
 | host | `deps` | Install build and runtime packages (sudo). |
 | host | `vfio` | Install the opt-in VFIO helper, udev rule and sudoers entry for session-mode VFIO. |
-| host | `xml` | Render the example domains into the prefix. |
-| host | `libvirt` | Set up AppArmor rules, prefix ownership and traversal for libvirt. |
-| host | `iommu` | Write an IOMMU / VFIO readiness report to `prefix/state/iommu-report.txt`. |
+| host | `xml` | Render the example domains into the target. |
+| host | `libvirt` | Set up AppArmor rules, target ownership and traversal for libvirt. |
+| host | `iommu` | Write an IOMMU / VFIO readiness report to `target/state/iommu-report.txt`. |
 | after | `verify` | Check launcher, QEMU and firmware paths. |
 | after | `desktop-item` | Create a desktop-menu entry. |
 | after | `clean-sources` | Delete upstream source and build caches. |
@@ -272,7 +272,7 @@ tools/build.sh          engines, patch discovery and artifact staging
 tools/lib.sh            shared shell helpers
 tools/upstreams.conf    pinned upstream URLs and locks
 tools/host, tools/after host setup and post-install tools
-tests/                  patch-stack verifier and touchpad record/replay tools
+tests/                  patch-stack verifier
 patches/<engine>/       patches plus patch-owned modules; metadata in headers
 patches/vmm-gtk/        generic GTK presenter crate source and source patch
 share/artifacts/        artifact recipes
@@ -283,10 +283,10 @@ share/firmware/         OVMF images and the Reims option ROM
 src/, build/            upstream checkouts and build caches (created on demand, gitignored)
 ```
 
-Installed prefix:
+Installed target:
 
 ```text
-prefix/
+target/
   launch.sh
   profile.conf              local values, synced with the domains
   bin/virt-manager          patched fork
@@ -300,10 +300,10 @@ prefix/
   state/ run/               UUID state and runtime files
 ```
 
-- Upstream locks (QEMU 11.2.0, virt-manager v5.1.0, vmvga `d5bb723f…`, hidkit `516a760…`, virglrenderer `18dbf187…`, dxvk-native v3.2.1, reims `3731afd9…`) live in `tools/upstreams.conf`; the generic `vmm-gtk` presenter artifact builds from the reusable presenter crates in that pinned reims tree.
+- Upstream locks (QEMU 11.2.0, virt-manager v5.1.0, vmvga `d5bb723f…`, hidkit `6bdacce…`, virglrenderer `18dbf187…`, dxvk-native v3.2.1, reims `3731afd9…`) live in `tools/upstreams.conf`; the generic `vmm-gtk` presenter artifact builds from the reusable presenter crates in that pinned reims tree.
 - Patch and tool metadata lives in leading `VMM_*` headers (`VMM_PAGE`, `VMM_FLAG`, `VMM_NAME`, `VMM_DESC`, optional `VMM_SECTION`, `VMM_DEPS`, `VMM_TICK`, `VMM_SUDO`, `VMM_POST`, `VMM_SOURCE`, `VMM_MODULES`, `VMM_INSTALL`, `VMM_VAR`, `VMM_PHASE`, `VMM_ARGS`). Adding a file updates the menu and CLI without editing the orchestrator.
 - `NNNN-name` files are read in `LC_ALL=C` order; that is also application order. Patch/tool stamps hash content, not flag names.
-- `tests/verify-patches.py archive/build/downloads/qemu-11.2.0.tar.xz` replays the QEMU patch stack against a pristine tarball and reports conflicts.
+- `tests/0001-verify-patches.py archive/build/downloads/qemu-11.2.0.tar.xz` replays the QEMU patch stack against a pristine tarball and reports conflicts. It reads `VMM_SOURCE` checkouts from `src/<name>` (override with `VMM_<NAME>_SRC`, e.g. `VMM_HIDKIT_SRC`). The trackpad capture/analyze/replay harness lives in [QEMU-HIDKit](https://github.com/808x/QEMU-HIDKit) under numbered `tests/` scripts (`0001-record-touchpad.py`, `0002-analyze-touchpad.py`, `0003-replay-touchpad.c`, `0004-replay-guest.py`).
 
 </details>
 
@@ -311,7 +311,7 @@ prefix/
 
 - The Reims virtual GPU requires Linux 7.2 or later on the host (`/dev/udmabuf` access is also needed). On older kernels QEMU rejects only the Reims device; vmvga, virgl, the common GTK presenter and the other VMs are unaffected.
 - Windows guest audio uses emulated Intel HDA and can crackle under heavy host CPU load; passing through a USB audio device is the reliable workaround.
-- Trackpad gestures require session libvirt. System-mode libvirt gives QEMU a private `/dev`, so the evdev trackpad is unavailable there.
+- Trackpad gestures require session libvirt. System-mode libvirt gives QEMU a private `/dev`, so the evdev trackpad is unavailable there. The evdev reader is built into the bundled QEMU binary; no external evdev helper or `libevdev` package is required, only read access to the host's `/dev/input/eventX` touchpad node.
 - The macOS template keeps `Recovery.img` attached as an auxiliary SATA disk; the recovery volume may appear mounted in macOS, but removing it can leave the VM stuck at the Apple boot logo.
 - No Apple firmware, kernel extensions, shared caches, ROMs or macOS images are included; bring your own install media.
 

@@ -516,12 +516,12 @@ patch_apply() {
     printf '%s\n' "$wanted" > "$stamp"
 }
 
-# Copy VMM_INSTALL helper modules after the engine installs its prefix.
+# Copy VMM_INSTALL helper modules after the engine installs its target.
 patch_install_extra() {
     local eng="${1:-}"; shift || true
     local -a flags=()
     local g rel file line src dest destroot
-    destroot="${VMM_PREFIX:?}/share/virt-manager"
+    destroot="${VMM_TARGET:?}/share/virt-manager"
     local -A installed=()
     while IFS= read -r g; do
         [ -n "$g" ] && flags+=("$g")
@@ -722,35 +722,35 @@ artifact_build_reims() {
 }
 
 stage_virgl() {
-    local virgl vprefix vbuild vreal jobs
+    local virgl vtarget vbuild vreal jobs
     : "${VMM_SRC:?VMM_SRC is not set}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
     virgl="${VMM_VIRGL_SRC:-$VMM_SRC/virglrenderer}"
-    vprefix="$VMM_BUILD/virgl-prefix"
+    vtarget="$VMM_BUILD/virgl-target"
     vbuild="$VMM_BUILD/virgl-build"
     [ -d "$virgl" ] || die "missing virglrenderer source: $virgl"
     vreal="$(cd "$virgl" && pwd)"
     jobs="${VMM_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
     note "virglrenderer"
-    if [ ! -f "$vprefix/lib/x86_64-linux-gnu/pkgconfig/virglrenderer.pc" ] ||
-       [ "$(cat "$vprefix/.vmm-source" 2>/dev/null)" != "$vreal" ] ||
-       [ "$(cat "$vprefix/.vmm-prefix" 2>/dev/null)" != "$vprefix" ]; then
-        rm -rf "$vbuild" "$vprefix"
-        mkdir -p "$vprefix"
+    if [ ! -f "$vtarget/lib/x86_64-linux-gnu/pkgconfig/virglrenderer.pc" ] ||
+       [ "$(cat "$vtarget/.vmm-source" 2>/dev/null)" != "$vreal" ] ||
+       [ "$(cat "$vtarget/.vmm-target" 2>/dev/null)" != "$vtarget" ]; then
+        rm -rf "$vbuild" "$vtarget"
+        mkdir -p "$vtarget"
         CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
         meson setup "$vbuild" "$virgl" \
-            --prefix="$vprefix" --buildtype=release -Dvenus=true
+            --prefix="$vtarget" --buildtype=release -Dvenus=true
         CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
         ninja -C "$vbuild" -j "$jobs"
         CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
         ninja -C "$vbuild" install
-        printf '%s\n' "$vreal" > "$vprefix/.vmm-source"
-        printf '%s\n' "$vprefix" > "$vprefix/.vmm-prefix"
+        printf '%s\n' "$vreal" > "$vtarget/.vmm-source"
+        printf '%s\n' "$vtarget" > "$vtarget/.vmm-target"
     fi
-    export PKG_CONFIG_PATH="$vprefix/lib/x86_64-linux-gnu/pkgconfig:$vprefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
-    export LDFLAGS="-L$vprefix/lib/x86_64-linux-gnu -L$vprefix/lib ${LDFLAGS:-}"
-    export CPPFLAGS="-I$vprefix/include ${CPPFLAGS:-}"
+    export PKG_CONFIG_PATH="$vtarget/lib/x86_64-linux-gnu/pkgconfig:$vtarget/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+    export LDFLAGS="-L$vtarget/lib/x86_64-linux-gnu -L$vtarget/lib ${LDFLAGS:-}"
+    export CPPFLAGS="-I$vtarget/include ${CPPFLAGS:-}"
 }
 
 stage_reims() {
@@ -881,30 +881,30 @@ stage_dxvk() {
 }
 
 artifact_install_firmware() {
-    local prefix="$VMM_PREFIX" build="${VMM_BUILD:-}" mode="${VMM_OVMF_MODE:-skip}"
+    local target="$VMM_TARGET" build="${VMM_BUILD:-}" mode="${VMM_OVMF_MODE:-skip}"
     local code="${VMM_OVMF_CODE:-}" vars="${VMM_OVMF_VARS:-}"
     case "$mode" in
         build)
             [ -d "$build/ovmf" ] || die "built OVMF images missing from $build/ovmf"
             note "installing built OVMF"
-            mkdir -p "$prefix/share/firmware/OVMF"
-            cp -a "$build/ovmf/." "$prefix/share/firmware/OVMF/"
+            mkdir -p "$target/share/firmware/OVMF"
+            cp -a "$build/ovmf/." "$target/share/firmware/OVMF/"
             vmm_link_or_copy OVMF_CODE_4M.secboot.fd \
-                "$prefix/share/firmware/OVMF/OVMF_CODE_4M.ms.fd"
+                "$target/share/firmware/OVMF/OVMF_CODE_4M.ms.fd"
             ;;
         bundle)
             if [ -d "$ROOT/share/firmware" ]; then
-                mkdir -p "$prefix/share/firmware"
-                cp -a "$ROOT/share/firmware/." "$prefix/share/firmware/"
+                mkdir -p "$target/share/firmware"
+                cp -a "$ROOT/share/firmware/." "$target/share/firmware/"
             else
                 warn "bundled firmware missing from $ROOT/share/firmware"
             fi
             ;;
         link)
             note "linking OVMF from $code and $vars"
-            mkdir -p "$prefix/share/firmware/OVMF"
-            vmm_link_or_copy "$code" "$prefix/share/firmware/OVMF/OVMF_CODE_4M.fd"
-            vmm_link_or_copy "$vars" "$prefix/share/firmware/OVMF/OVMF_VARS_4M.fd"
+            mkdir -p "$target/share/firmware/OVMF"
+            vmm_link_or_copy "$code" "$target/share/firmware/OVMF/OVMF_CODE_4M.fd"
+            vmm_link_or_copy "$vars" "$target/share/firmware/OVMF/OVMF_VARS_4M.fd"
             ;;
         skip|"") ;;
     esac
@@ -923,7 +923,7 @@ artifact_build_embed_shim() {
     # qemu-embed-shim holds the GTK console map for reparented consoles.
     for name in qemu; do
         src="$ROOT/share/vendor/${name}-embed-shim.c"
-        out="$VMM_PREFIX/libexec/${name}-embed-shim.so"
+        out="$VMM_TARGET/libexec/${name}-embed-shim.so"
         [ -f "$src" ] || { warn "embed shim source missing: $src"; continue; }
         # shellcheck disable=SC2086
         if "$cc" -O2 -fPIC -shared -o "$out" "$src" $flags -pthread; then
@@ -937,7 +937,7 @@ artifact_build_embed_shim() {
 
 do_qemu() {
     local patches="${1:-}" qsrc reims=0 gtk_present=0
-    : "${VMM_PREFIX:?VMM_PREFIX is not set}"
+    : "${VMM_TARGET:?VMM_TARGET is not set}"
     : "${VMM_SRC:?VMM_SRC is not set}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
     qsrc="${VMM_QEMU_SRC:-$VMM_SRC/qemu-$(conf_get qemu lock)}"
@@ -956,18 +956,18 @@ do_qemu() {
                 need_dxvk=1 ;;
         esac
     done
-    VMM_PREFIX="${VMM_PREFIX%/}"
+    VMM_TARGET="${VMM_TARGET%/}"
 
     sanitize_cflags
     local jobs="${VMM_JOBS:-$(nproc 2>/dev/null || echo 4)}"
-    local vprefix="$VMM_BUILD/virgl-prefix"
+    local vtarget="$VMM_BUILD/virgl-target"
     local reims_stage="$VMM_BUILD/reims"
     local gtk_stage="$VMM_BUILD/vmm-gtk"
     local stage="$VMM_BUILD/dxvk"
     local qbuild="$VMM_BUILD/qemu-build"
     local qreal
 
-    mkdir -p "$VMM_BUILD" "$vprefix" "$VMM_PREFIX"
+    mkdir -p "$VMM_BUILD" "$vtarget" "$VMM_TARGET"
     if [ ! -f "$qsrc/configure" ]; then
         rm -rf "$qsrc"
         source_ensure qemu "$qsrc"
@@ -995,9 +995,9 @@ do_qemu() {
     patch_apply qemu "$qsrc" "$patches"
 
     note "qemu configure (-Dsdl=disabled)"
-    # Build against a neutral /usr prefix, then install via DESTDIR into the
-    # relocatable prefix.  QEMU's get_relocated_path() maps its compiled paths
-    # relative to the executable, so moving/renaming the prefix needs no ELF
+    # Build against a neutral /usr root, then install via DESTDIR into the
+    # relocatable target.  QEMU's get_relocated_path() maps its compiled paths
+    # relative to the executable, so moving/renaming the target needs no ELF
     # path rewriting and no build-machine path is embedded in the binaries.
     local qemu_install_flags="--prefix=/usr --bindir=bin --libexecdir=libexec --datadir=share --sysconfdir=etc --localstatedir=var --libdir=lib --includedir=include --mandir=share/man"
     local qemu_conf_flags="--enable-gtk --enable-opengl --enable-virglrenderer --enable-spice \
@@ -1010,7 +1010,7 @@ do_qemu() {
     fi
     local qemu_flags="$qemu_install_flags $qemu_conf_flags"
     if [ -f "$qbuild/build.ninja" ] &&
-       { [ "$(cat "$qbuild/.vmm-prefix" 2>/dev/null)" != "$VMM_PREFIX" ] ||
+       { [ "$(cat "$qbuild/.vmm-target" 2>/dev/null)" != "$VMM_TARGET" ] ||
          [ "$(cat "$qbuild/.vmm-source" 2>/dev/null)" != "$qreal" ] ||
          [ "$(cat "$qbuild/.vmm-flags" 2>/dev/null)" != "$qemu_flags" ]; }; then
         note "qemu build settings changed; reconfiguring"
@@ -1023,7 +1023,7 @@ do_qemu() {
             $qemu_install_flags \
             --target-list=x86_64-softmmu \
             $qemu_conf_flags )
-        printf '%s\n' "$VMM_PREFIX" > "$qbuild/.vmm-prefix"
+        printf '%s\n' "$VMM_TARGET" > "$qbuild/.vmm-target"
         printf '%s\n' "$qreal" > "$qbuild/.vmm-source"
         printf '%s\n' "$qemu_flags" > "$qbuild/.vmm-flags"
     fi
@@ -1034,58 +1034,58 @@ do_qemu() {
     CFLAGS="$VMM_CFLAGS" CXXFLAGS="$VMM_CXXFLAGS" \
     DESTDIR="$qemu_dest" ninja -C "$qbuild" install
     [ -d "$qemu_dest/usr" ] || die "qemu install tree missing at $qemu_dest/usr"
-    mkdir -p "$VMM_PREFIX"
-    cp -a "$qemu_dest/usr/." "$VMM_PREFIX/"
+    mkdir -p "$VMM_TARGET"
+    cp -a "$qemu_dest/usr/." "$VMM_TARGET/"
     rm -rf "$qemu_dest"
 
     if [ "$reims" = 1 ]; then
         note "reims-vgpu runtime libs"
-        mkdir -p "$VMM_PREFIX/lib" "$VMM_PREFIX/lib/pkgconfig" \
-                 "$VMM_PREFIX/include" "$VMM_PREFIX/bin" "$VMM_PREFIX/share/firmware"
+        mkdir -p "$VMM_TARGET/lib" "$VMM_TARGET/lib/pkgconfig" \
+                 "$VMM_TARGET/include" "$VMM_TARGET/bin" "$VMM_TARGET/share/firmware"
         cp -a "$reims_stage"/lib/libreims_vgpu.a "$reims_stage"/lib/libreims_vgpu.so \
-              "$VMM_PREFIX/lib/"
-        cp -a "$reims_stage"/lib/pkgconfig/reims-vgpu.pc "$VMM_PREFIX/lib/pkgconfig/"
-        cp -a "$reims_stage"/include/reims_vgpu.h "$VMM_PREFIX/include/"
-        cp -a "$reims_stage"/bin/reims-vgpu-compile "$VMM_PREFIX/bin/"
-        cp -a "$(artifact_rom reims)" "$VMM_PREFIX/share/firmware/"
+              "$VMM_TARGET/lib/"
+        cp -a "$reims_stage"/lib/pkgconfig/reims-vgpu.pc "$VMM_TARGET/lib/pkgconfig/"
+        cp -a "$reims_stage"/include/reims_vgpu.h "$VMM_TARGET/include/"
+        cp -a "$reims_stage"/bin/reims-vgpu-compile "$VMM_TARGET/bin/"
+        cp -a "$(artifact_rom reims)" "$VMM_TARGET/share/firmware/"
     fi
     if [ "$gtk_present" = 1 ]; then
         note "vmm-gtk runtime libs"
-        mkdir -p "$VMM_PREFIX/lib" "$VMM_PREFIX/lib/pkgconfig" "$VMM_PREFIX/include"
-        cp -a "$gtk_stage"/lib/libvmm_gtk.so "$VMM_PREFIX/lib/"
-        cp -a "$gtk_stage"/lib/pkgconfig/vmm-gtk.pc "$VMM_PREFIX/lib/pkgconfig/"
-        cp -a "$gtk_stage"/include/vmm_gtk.h "$VMM_PREFIX/include/"
+        mkdir -p "$VMM_TARGET/lib" "$VMM_TARGET/lib/pkgconfig" "$VMM_TARGET/include"
+        cp -a "$gtk_stage"/lib/libvmm_gtk.so "$VMM_TARGET/lib/"
+        cp -a "$gtk_stage"/lib/pkgconfig/vmm-gtk.pc "$VMM_TARGET/lib/pkgconfig/"
+        cp -a "$gtk_stage"/include/vmm_gtk.h "$VMM_TARGET/include/"
     fi
 
     note "runtime libs"
-    mkdir -p "$VMM_PREFIX/lib" "$VMM_PREFIX/libexec"
-    cp -a "$vprefix"/lib/x86_64-linux-gnu/libvirglrenderer.so* "$VMM_PREFIX/lib/"
-    cp -a "$vprefix"/libexec/. "$VMM_PREFIX/libexec/"
+    mkdir -p "$VMM_TARGET/lib" "$VMM_TARGET/libexec"
+    cp -a "$vtarget"/lib/x86_64-linux-gnu/libvirglrenderer.so* "$VMM_TARGET/lib/"
+    cp -a "$vtarget"/libexec/. "$VMM_TARGET/libexec/"
     if [ "$need_dxvk" = 1 ]; then
-        cp -a "$stage"/usr/lib/libdxvk_*.so* "$VMM_PREFIX/lib/" 2>/dev/null ||
-            cp -a "$stage"/usr/lib/libdxvk_*.so* "$VMM_PREFIX/lib64/" ||
+        cp -a "$stage"/usr/lib/libdxvk_*.so* "$VMM_TARGET/lib/" 2>/dev/null ||
+            cp -a "$stage"/usr/lib/libdxvk_*.so* "$VMM_TARGET/lib64/" ||
             die "dxvk runtime libs missing"
     fi
 
     note "rpath"
     local bin
-    for bin in "$VMM_PREFIX/bin/qemu-system-x86_64" \
-               "$VMM_PREFIX/libexec/virgl_render_server"; do
+    for bin in "$VMM_TARGET/bin/qemu-system-x86_64" \
+               "$VMM_TARGET/libexec/virgl_render_server"; do
         [ -f "$bin" ] || continue
         patchelf --set-rpath '$ORIGIN/../lib:$ORIGIN/../lib/x86_64-linux-gnu' "$bin"
     done
 
     note "checks"
-    "$VMM_PREFIX/bin/qemu-system-x86_64" -version
-    "$VMM_PREFIX/bin/qemu-system-x86_64" -L "$VMM_PREFIX/share/qemu" \
+    "$VMM_TARGET/bin/qemu-system-x86_64" -version
+    "$VMM_TARGET/bin/qemu-system-x86_64" -L "$VMM_TARGET/share/qemu" \
         -device virtio-vga-gl,help | grep -q venus
 
-    note "profile installed at $VMM_PREFIX"
+    note "profile installed at $VMM_TARGET"
 }
 
 do_vm() {
     local patches="${1:-}" src build_dir
-    : "${VMM_PREFIX:?VMM_PREFIX is not set}"
+    : "${VMM_TARGET:?VMM_TARGET is not set}"
     : "${VMM_SRC:?VMM_SRC is not set}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
     src="${VMM_VM_SRC:-$VMM_SRC/virt-manager-$(conf_get virt-manager lock)}"
@@ -1097,14 +1097,14 @@ do_vm() {
 
     if [ -f "$build_dir/build.ninja" ]; then
         if ! meson setup --reconfigure "$build_dir" "$src" \
-                --prefix="$VMM_PREFIX" --buildtype=release -Dtests=disabled; then
+                --prefix="$VMM_TARGET" --buildtype=release -Dtests=disabled; then
             note "stale virt-manager build dir; recreating"
             rm -rf "$build_dir"
         fi
     fi
     if [ ! -f "$build_dir/build.ninja" ]; then
         meson setup "$build_dir" "$src" \
-            --prefix="$VMM_PREFIX" --buildtype=release -Dtests=disabled ||
+            --prefix="$VMM_TARGET" --buildtype=release -Dtests=disabled ||
             die "meson setup failed"
     fi
 
@@ -1114,7 +1114,7 @@ do_vm() {
         ninja -C "$build_dir" install || die "ninja install failed"
 
     patch_install_extra virt-manager "$patches"
-    note "virt-manager installed to $VMM_PREFIX"
+    note "virt-manager installed to $VMM_TARGET"
 }
 
 do_ovmf() {
@@ -1207,11 +1207,11 @@ do_ovmf() {
 
 build_engine() {
     local eng="${1:-}" patches="${2:-}" stamp wanted g rel lock moddir src_ref
-    : "${VMM_PREFIX:?VMM_PREFIX is not set}"
-    stamp="$VMM_PREFIX/.vmm-build-$eng"
+    : "${VMM_TARGET:?VMM_TARGET is not set}"
+    stamp="$VMM_TARGET/.vmm-build-$eng"
 
     # Identity of this build: engine, requested flags, patch contents and the
-    # upstream lock.  No prefix path, so a moved prefix keeps its stamp.
+    # upstream lock.  No target path, so a moved target keeps its stamp.
     case "$eng" in
         qemu|ovmf) lock=$(conf_get qemu lock) ;;
         virt-manager) lock=$(conf_get virt-manager lock) ;;
@@ -1235,11 +1235,11 @@ build_engine() {
     if [ "${VMM_FORCE_BUILD:-0}" != 1 ] && [ -f "$stamp" ] &&
        [ "$(cat "$stamp" 2>/dev/null)" = "$wanted" ]; then
         if { case "$eng" in
-                qemu) [ -x "$VMM_PREFIX/bin/qemu-system-x86_64" ] ;;
-                virt-manager) [ -x "$VMM_PREFIX/bin/virt-manager" ] &&
-                    [ -f "$VMM_PREFIX/share/virt-manager/virtManager/virtmanager.py" ] ;;
-                ovmf) [ -f "$VMM_PREFIX/share/firmware/OVMF/OVMF_CODE_4M.fd" ] &&
-                    [ -f "$VMM_PREFIX/share/firmware/OVMF/OVMF_VARS_4M.fd" ] ;;
+                qemu) [ -x "$VMM_TARGET/bin/qemu-system-x86_64" ] ;;
+                virt-manager) [ -x "$VMM_TARGET/bin/virt-manager" ] &&
+                    [ -f "$VMM_TARGET/share/virt-manager/virtManager/virtmanager.py" ] ;;
+                ovmf) [ -f "$VMM_TARGET/share/firmware/OVMF/OVMF_CODE_4M.fd" ] &&
+                    [ -f "$VMM_TARGET/share/firmware/OVMF/OVMF_VARS_4M.fd" ] ;;
              esac; }; then
             note "$eng already built; skipping"
             return 0

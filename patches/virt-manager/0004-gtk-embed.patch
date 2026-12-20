@@ -99,9 +99,9 @@ index e68bb9a..c3dd537 100644
 +        if width <= 1 or height <= 1:
 +            return
 +        try:
-+            prefix = os.path.abspath(os.path.join(
++            target = os.path.abspath(os.path.join(
 +                os.path.dirname(__file__), "../../../.."))
-+            state = os.path.join(prefix, "state")
++            state = os.path.join(target, "state")
 +            os.makedirs(state, exist_ok=True)
 +            path = os.path.join(state, "console-%s.size" % self.vm.get_name())
 +            with open(path, "w") as f:

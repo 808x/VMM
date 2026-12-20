@@ -2,7 +2,7 @@
 # VMM_PAGE: host
 # VMM_FLAG: iommu
 # VMM_NAME: IOMMU & VFIO readiness report
-# VMM_DESC: Dump IOMMU groups, drivers and VFIO readiness into prefix/state; paste-ready.
+# VMM_DESC: Dump IOMMU groups, drivers and VFIO readiness into target/state; paste-ready.
 # VMM_TICK: yes
 # VMM_VAR: iommu_report
 # VMM_SUDO: no
@@ -11,10 +11,10 @@ set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../lib.sh"
 
-prefix=$(vmm_prefix)
+target=$(vmm_target)
 section "iommu"
 
-state="${VMM_STATE:-$prefix/state}"
+state="${VMM_STATE:-$target/state}"
 mkdir -p "$state" 2>/dev/null || warn "cannot create $state"
 report="$state/iommu-report.txt"
 

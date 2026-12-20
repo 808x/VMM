@@ -10,9 +10,9 @@ set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../lib.sh"
 
-prefix=$(vmm_prefix)
-if [ ! -x "$prefix/launch.sh" ]; then
-    warn "no launcher at $prefix/launch.sh; skipping desktop item"
+target=$(vmm_target)
+if [ ! -x "$target/launch.sh" ]; then
+    warn "no launcher at $target/launch.sh; skipping desktop item"
     exit 0
 fi
 dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
@@ -22,8 +22,8 @@ cat > "$dir/vmm.desktop" <<EOF
 Type=Application
 Name=VMM
 Comment=Launch the VMM QEMU/virt-manager profile
-Exec=$prefix/launch.sh
-Icon=$prefix/share/icons/vmm.png
+Exec=$target/launch.sh
+Icon=$target/share/icons/vmm.png
 Terminal=false
 Categories=System;Emulator;
 StartupWMClass=virt-manager

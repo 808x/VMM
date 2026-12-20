@@ -1,15 +1,10 @@
 #!/bin/bash
-# Keep a VMM prefix relocatable and rewrite stale build-time paths.
-# Usage: vmm-relocate [NEW_PREFIX] [OLD_PREFIX]
-# NEW_PREFIX defaults to this script's prefix.  OLD_PREFIX is optional; when
-# omitted it is read from virt-manager's legacy build.cfg if present.
+# Keep a VMM target relocatable and rewrite stale build-time paths.
+# Usage: vmm-relocate [NEW_TARGET] [OLD_TARGET]
+# NEW_TARGET defaults to this script's target.  OLD_TARGET is optional.
 set -u
 NEW="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OLD="${2:-}"
-if [ -z "$OLD" ]; then
-    cfg="$NEW/share/virt-manager/virtinst/build.cfg"
-    [ -f "$cfg" ] && OLD=$(sed -n 's/^[[:space:]]*prefix[[:space:]]*=[[:space:]]*//p' "$cfg" | head -1)
-fi
 
 python3 - "$NEW" "$OLD" <<'PY'
 import json
@@ -18,7 +13,7 @@ import re
 import shutil
 import sys
 
-prefix = os.path.abspath(sys.argv[1]).rstrip("/")
+target = os.path.abspath(sys.argv[1]).rstrip("/")
 old = sys.argv[2].rstrip("/") if len(sys.argv) > 2 else ""
 changed = []
 
@@ -45,11 +40,11 @@ def write_if_changed(path, data):
         except OSError:
             pass
 
-# Legacy prefixes store their old path in text files.  Rewrite those first.
-if old and old != prefix:
-    ob, nb = old.encode(), prefix.encode()
+# When an old target is given, rewrite text files that still name its path.
+if old and old != target:
+    ob, nb = old.encode(), target.encode()
     skip_dirs = {".git", "cache", "run", "state", "logs", "__pycache__"}
-    for root, dirs, files in os.walk(prefix):
+    for root, dirs, files in os.walk(target):
         dirs[:] = [d for d in dirs if d not in skip_dirs]
         for name in files:
             path = os.path.join(root, name)
@@ -65,11 +60,11 @@ if old and old != prefix:
                 continue
             write_if_changed(path, data.replace(ob, nb))
     # Relocate null-terminated path strings inside ELF binaries when the new
-    # prefix is no longer than the old one.  Fixed-size replacement keeps every
+    # target is no longer than the old one.  Fixed-size replacement keeps every
     # string at its original offset; longer destinations are left to the
     # relocatable build/runtime wrappers.
     if len(nb) <= len(ob):
-        for root, dirs, files in os.walk(prefix):
+        for root, dirs, files in os.walk(target):
             dirs[:] = [d for d in dirs if d not in skip_dirs]
             for name in files:
                 path = os.path.join(root, name)
@@ -112,7 +107,7 @@ adaptive_insert = ('sys.path.insert(0, os.path.join('
                    'os.path.dirname(os.path.dirname('
                    'os.path.realpath(__file__))), "share", "virt-manager"))')
 for name in ("virt-manager", "virt-install", "virt-clone", "virt-xml"):
-    path = os.path.join(prefix, "bin", name)
+    path = os.path.join(target, "bin", name)
     try:
         text = open(path, "r", encoding="utf-8").read()
     except OSError:
@@ -124,19 +119,19 @@ for name in ("virt-manager", "virt-install", "virt-clone", "virt-xml"):
         write_if_changed(path, text.encode())
 
 # 2. QEMU's firmware/vhost-user JSON manifests contain absolute paths.
-#    Point every path that names a file installed in this prefix at the
-#    current location, independent of which prefix built it.
+#    Point every path that names a file installed in this target at the
+#    current location, independent of which target built it.
 def adapt_json_path(value):
     if not isinstance(value, str) or not value.startswith("/"):
         return value
-    if value == prefix or value.startswith(prefix + "/"):
+    if value == target or value.startswith(target + "/"):
         return value
     for marker in ("/share/qemu/", "/libexec/", "/bin/", "/share/", "/etc/", "/var/"):
         idx = value.find(marker)
         if idx < 0:
             continue
         rel = value[idx + 1:]
-        return os.path.join(prefix, rel)
+        return os.path.join(target, rel)
     return value
 
 def adapt_json(obj):
@@ -161,7 +156,7 @@ def adapt_json(obj):
         return new_value, new_value != obj
     return obj, False
 
-qemu_share = os.path.join(prefix, "share", "qemu")
+qemu_share = os.path.join(target, "share", "qemu")
 for root, dirs, files in os.walk(qemu_share):
     for name in files:
         if not name.endswith(".json"):
@@ -176,17 +171,17 @@ for root, dirs, files in os.walk(qemu_share):
         if json_changed:
             write_if_changed(path, (json.dumps(data, indent=4) + "\n").encode())
 
-# 3. Rendered example XMLs contain prefix paths in element text and attributes.
-#    Update any absolute path that names a file under this prefix.
+# 3. Rendered example XMLs contain target paths in element text and attributes.
+#    Update any absolute path that names a file under this target.
 targets = ["bin/vmm-qemu"]
-firmware = os.path.join(prefix, "share", "firmware")
+firmware = os.path.join(target, "share", "firmware")
 if os.path.isdir(firmware):
     for root, dirs, files in os.walk(firmware):
         for name in files:
-            targets.append(os.path.relpath(os.path.join(root, name), prefix))
-for path in [os.path.join(prefix, "share", "examples", n)
-             for n in sorted(os.listdir(os.path.join(prefix, "share", "examples")))
-             if n.endswith(".xml")] if os.path.isdir(os.path.join(prefix, "share", "examples")) else []:
+            targets.append(os.path.relpath(os.path.join(root, name), target))
+for path in [os.path.join(target, "share", "examples", n)
+             for n in sorted(os.listdir(os.path.join(target, "share", "examples")))
+             if n.endswith(".xml")] if os.path.isdir(os.path.join(target, "share", "examples")) else []:
     try:
         text = open(path, "r", encoding="utf-8").read()
     except OSError:
@@ -203,16 +198,16 @@ for path in [os.path.join(prefix, "share", "examples", n)
             start = idx
             while start > 0 and text[start - 1] not in delimiters:
                 start -= 1
-            if text[start:idx] != prefix:
-                text = text[:start] + prefix + text[idx:]
-                pos = start + len(prefix) + len(suffix)
+            if text[start:idx] != target:
+                text = text[:start] + target + text[idx:]
+                pos = start + len(target) + len(suffix)
             else:
                 pos = idx + len(suffix)
     if text != original:
         write_if_changed(path, text.encode())
 
 # 4. Remove stale bytecode caches so they cannot retain old file paths.
-for root, dirs, files in os.walk(prefix):
+for root, dirs, files in os.walk(target):
     if "__pycache__" in dirs:
         shutil.rmtree(os.path.join(root, "__pycache__"), ignore_errors=True)
         dirs.remove("__pycache__")
@@ -224,9 +219,9 @@ for root, dirs, files in os.walk(prefix):
                 pass
 
 # Runtime caches may remember old paths; they are disposable after a move.
-if (old and old != prefix) or changed:
-    shutil.rmtree(os.path.join(prefix, "cache"), ignore_errors=True)
+if (old and old != target) or changed:
+    shutil.rmtree(os.path.join(target, "cache"), ignore_errors=True)
 
 if changed:
-    print("vmm-relocate: updated %d file(s) for %s" % (len(changed), prefix))
+    print("vmm-relocate: updated %d file(s) for %s" % (len(changed), target))
 PY

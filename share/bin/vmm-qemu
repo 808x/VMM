@@ -2,37 +2,37 @@
 # QEMU launcher for libvirt; the domain emulator points here.
 set -u
 BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PREFIX="$(dirname "$BIN")"
+TARGET="$(dirname "$BIN")"
 
-[ -f "$PREFIX/profile.conf" ] && . "$PREFIX/profile.conf"
+[ -f "$TARGET/profile.conf" ] && . "$TARGET/profile.conf"
 # The profile is plain assignments; export the values QEMU reads.
 [ -n "${QEMU_GTK_REFRESH_RATE:-}" ] && export QEMU_GTK_REFRESH_RATE
 [ -n "${VK_DRIVER_FILES:-}" ] && export VK_DRIVER_FILES
 [ -n "${MESA_VK_DEVICE_SELECT:-}" ] && export MESA_VK_DEVICE_SELECT
 
-if [ -x "$PREFIX/state/qemu" ]; then
-    QEMU="$PREFIX/state/qemu"
-elif [ -x "$PREFIX/bin/qemu-system-x86_64" ]; then
-    QEMU="$PREFIX/bin/qemu-system-x86_64"
-elif [ -x "$PREFIX/qemu/bin/qemu-system-x86_64" ]; then
-    QEMU="$PREFIX/qemu/bin/qemu-system-x86_64"
+if [ -x "$TARGET/state/qemu" ]; then
+    QEMU="$TARGET/state/qemu"
+elif [ -x "$TARGET/bin/qemu-system-x86_64" ]; then
+    QEMU="$TARGET/bin/qemu-system-x86_64"
+elif [ -x "$TARGET/qemu/bin/qemu-system-x86_64" ]; then
+    QEMU="$TARGET/qemu/bin/qemu-system-x86_64"
 else
     QEMU="$(command -v qemu-system-x86_64)" || {
-        echo "vmm-qemu: no QEMU at $PREFIX/state, $PREFIX/bin or in PATH" >&2
+        echo "vmm-qemu: no QEMU at $TARGET/state, $TARGET/bin or in PATH" >&2
         exit 1
     }
 fi
 
 # vhost-user helper descriptors name the binary without a path.
-export PATH="$PREFIX/qemu/bin:$PREFIX/qemu/libexec${PATH:+:$PATH}"
+export PATH="$TARGET/qemu/bin:$TARGET/qemu/libexec${PATH:+:$PATH}"
 
-export LD_LIBRARY_PATH="$PREFIX/lib:$PREFIX/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-[ -x "$PREFIX/libexec/virgl_render_server" ] &&
-    export RENDER_SERVER_EXEC_PATH="$PREFIX/libexec/virgl_render_server"
+export LD_LIBRARY_PATH="$TARGET/lib:$TARGET/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+[ -x "$TARGET/libexec/virgl_render_server" ] &&
+    export RENDER_SERVER_EXEC_PATH="$TARGET/libexec/virgl_render_server"
 # External shim fallback; VMM_EMBED_SHIM=0 tests the watcher alone.
 if [ "${VMM_EMBED_SHIM:-1}" = 1 ] &&
-   [ -f "$PREFIX/libexec/qemu-embed-shim.so" ]; then
-    export LD_PRELOAD="$PREFIX/libexec/qemu-embed-shim.so${LD_PRELOAD:+:$LD_PRELOAD}"
+   [ -f "$TARGET/libexec/qemu-embed-shim.so" ]; then
+    export LD_PRELOAD="$TARGET/libexec/qemu-embed-shim.so${LD_PRELOAD:+:$LD_PRELOAD}"
 fi
 
 if [ -z "${VK_DRIVER_FILES:-}" ]; then
@@ -47,7 +47,7 @@ fi
 
 # libvirtd strips the session environment; the gtk,gl=on display needs X.
 export DISPLAY="${DISPLAY:-:0.0}"
-owner=$(stat -c %U "$PREFIX" 2>/dev/null || id -un)
+owner=$(stat -c %U "$TARGET" 2>/dev/null || id -un)
 home=$(getent passwd "$owner" 2>/dev/null | cut -d: -f6)
 [ -n "$home" ] || home="/home/$owner"
 export XAUTHORITY="${XAUTHORITY:-$home/.Xauthority}"
@@ -78,8 +78,8 @@ done
 # Seed the initial video mode from virt-manager's console size.
 console_w=0
 console_h=0
-if [ -n "$guest_name" ] && [ -r "$PREFIX/state/console-$guest_name.size" ]; then
-    IFS=x read -r console_w console_h < "$PREFIX/state/console-$guest_name.size" || true
+if [ -n "$guest_name" ] && [ -r "$TARGET/state/console-$guest_name.size" ]; then
+    IFS=x read -r console_w console_h < "$TARGET/state/console-$guest_name.size" || true
     case "$console_w" in ''|*[!0-9]*) console_w=0 ;; esac
     case "$console_h" in ''|*[!0-9]*) console_h=0 ;; esac
 fi
@@ -184,10 +184,10 @@ if [ "$native_evdev" = 1 ]; then
 fi
 
 qemu_datadir=""
-if [ -d "$PREFIX/share/qemu" ]; then
-    qemu_datadir="$PREFIX/share/qemu"
-elif [ -d "$PREFIX/qemu/share/qemu" ]; then
-    qemu_datadir="$PREFIX/qemu/share/qemu"
+if [ -d "$TARGET/share/qemu" ]; then
+    qemu_datadir="$TARGET/share/qemu"
+elif [ -d "$TARGET/qemu/share/qemu" ]; then
+    qemu_datadir="$TARGET/qemu/share/qemu"
 fi
 if [ -n "$qemu_datadir" ]; then
     exec "$QEMU" -L "$qemu_datadir" "$@"

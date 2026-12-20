@@ -1,5 +1,5 @@
 #!/bin/bash
-# Launch the VMM virt-manager fork from this prefix.
+# Launch the VMM virt-manager fork from this target.
 set -u
 
 # Re-exec as the invoking user when started via sudo.
@@ -19,23 +19,23 @@ if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; th
 fi
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PREFIX="$DIR"
-# A copied launch.sh may sit above a prefix/ directory.
-if [ -d "$DIR/prefix" ]; then
-    cd "$DIR/prefix" || exit 1
-    PREFIX="$(pwd)"
+TARGET="$DIR"
+# A copied launch.sh may sit above a target/ directory.
+if [ -d "$DIR/target" ]; then
+    cd "$DIR/target" || exit 1
+    TARGET="$(pwd)"
 fi
-# Extracted releases and moved prefixes carry a build-time path in their
+# Extracted releases and moved targets carry a build-time path in their
 # wrappers and config.  Refresh generated files for the current location on
-# every launch instead of trusting where the prefix was originally built.
-if [ -x "$PREFIX/bin/vmm-relocate" ]; then
-    "$PREFIX/bin/vmm-relocate" >/dev/null 2>&1 || true
+# every launch instead of trusting where the target was originally built.
+if [ -x "$TARGET/bin/vmm-relocate" ]; then
+    "$TARGET/bin/vmm-relocate" >/dev/null 2>&1 || true
 fi
 export PYTHONDONTWRITEBYTECODE=1
 
-# Make sure the session libvirtd is not holding prefix-specific environment.
-# If it has to be started, do so before prefix variables (cache/helpers) are
-# exported, so moving the prefix later cannot leave it creating old paths.
+# Make sure the session libvirtd is not holding target-specific environment.
+# If it has to be started, do so before target variables (cache/helpers) are
+# exported, so moving the target later cannot leave it creating old paths.
 if command -v virsh >/dev/null 2>&1; then
     (
         unset XDG_CACHE_HOME LD_LIBRARY_PATH PYTHONPATH GSETTINGS_SCHEMA_DIR
@@ -43,16 +43,16 @@ if command -v virsh >/dev/null 2>&1; then
             { sleep 0.5; virsh -c qemu:///session version >/dev/null 2>&1; }
     ) || true
 fi
-[ -f "$PREFIX/profile.conf" ] && . "$PREFIX/profile.conf"
+[ -f "$TARGET/profile.conf" ] && . "$TARGET/profile.conf"
 [ -n "${QEMU_GTK_REFRESH_RATE:-}" ] && export QEMU_GTK_REFRESH_RATE
 [ -n "${VK_DRIVER_FILES:-}" ] && export VK_DRIVER_FILES
 [ -n "${MESA_VK_DEVICE_SELECT:-}" ] && export MESA_VK_DEVICE_SELECT
 
-# Re-point the desktop entry after a prefix move.
+# Re-point the desktop entry after a target move.
 desktop="${XDG_DATA_HOME:-$HOME/.local/share}/applications/vmm.desktop"
-if [ -f "$desktop" ] && ! grep -qxF "Exec=$PREFIX/launch.sh" "$desktop"; then
+if [ -f "$desktop" ] && ! grep -qxF "Exec=$TARGET/launch.sh" "$desktop"; then
     tmp="$desktop.vmm.$$"
-    if awk -v ex="Exec=$PREFIX/launch.sh" '
+    if awk -v ex="Exec=$TARGET/launch.sh" '
         BEGIN { done = 0 }
         /^Exec=/ { print ex; done = 1; next }
         { print }
@@ -64,20 +64,20 @@ if [ -f "$desktop" ] && ! grep -qxF "Exec=$PREFIX/launch.sh" "$desktop"; then
     fi
 fi
 
-if [ ! -x "$PREFIX/bin/virt-manager" ]; then
-    echo "launch: no virt-manager in $PREFIX/bin; run ./install.sh --virtmgr:bin=compile" >&2
+if [ ! -x "$TARGET/bin/virt-manager" ]; then
+    echo "launch: no virt-manager in $TARGET/bin; run ./install.sh --virtmgr:bin=compile" >&2
     exit 1
 fi
 
-# Keep virt-manager cache inside the prefix.
-export XDG_CACHE_HOME="${VMM_CACHE_DIR:-$PREFIX/cache}"
+# Keep virt-manager cache inside the target.
+export XDG_CACHE_HOME="${VMM_CACHE_DIR:-$TARGET/cache}"
 mkdir -p "$XDG_CACHE_HOME" 2>/dev/null ||
     echo "launch: cannot create cache dir $XDG_CACHE_HOME" >&2
 
-export GSETTINGS_SCHEMA_DIR="$PREFIX/share/glib-2.0/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
-export PYTHONPATH="$PREFIX/share/virt-manager${PYTHONPATH:+:$PYTHONPATH}"
-[ -x "$PREFIX/libexec/virgl_render_server" ] &&
-    export RENDER_SERVER_EXEC_PATH="$PREFIX/libexec/virgl_render_server"
+export GSETTINGS_SCHEMA_DIR="$TARGET/share/glib-2.0/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
+export PYTHONPATH="$TARGET/share/virt-manager${PYTHONPATH:+:$PYTHONPATH}"
+[ -x "$TARGET/libexec/virgl_render_server" ] &&
+    export RENDER_SERVER_EXEC_PATH="$TARGET/libexec/virgl_render_server"
 
 if [ -z "${VK_DRIVER_FILES:-}" ]; then
     for f in /usr/share/vulkan/icd.d/*.json; do
@@ -97,8 +97,8 @@ if [ -n "${WAYLAND_DISPLAY:-}" ]; then
     export GDK_BACKEND=x11
 fi
 
-RUN_DIR="${VMM_RUN_DIR:-$PREFIX/run}"
-mkdir -p "$RUN_DIR" "$PREFIX/state"
+RUN_DIR="${VMM_RUN_DIR:-$TARGET/run}"
+mkdir -p "$RUN_DIR" "$TARGET/state"
 exec 9>"$RUN_DIR/instance.lock"
 if ! flock -n 9; then
     echo "launch: already running" >&2
@@ -110,40 +110,40 @@ if ! flock -n 9; then
     exit 0
 fi
 
-if [ ! -x "$PREFIX/bin/qemu-system-x86_64" ] &&
-   [ ! -x "$PREFIX/qemu/bin/qemu-system-x86_64" ] &&
-   [ ! -x "$PREFIX/state/qemu" ] &&
+if [ ! -x "$TARGET/bin/qemu-system-x86_64" ] &&
+   [ ! -x "$TARGET/qemu/bin/qemu-system-x86_64" ] &&
+   [ ! -x "$TARGET/state/qemu" ] &&
    ! command -v qemu-system-x86_64 >/dev/null; then
     echo "launch: no QEMU configured; run ./install.sh --qemu:bin=compile" >&2
 fi
 
-# On AppArmor hosts libvirt cannot execute a QEMU binary from a new prefix
+# On AppArmor hosts libvirt cannot execute a QEMU binary from a new target
 # until its local rule includes it. Offer the one-time host setup on first run.
 if [ "$(id -u)" != 0 ] &&
    [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null || true)" = Y ] &&
-   [ -d /etc/apparmor.d ] && [ -x "$PREFIX/bin/vmm-host-tools" ] &&
-   ! grep -qF "\"$PREFIX/**\"" /etc/apparmor.d/local/abstractions/libvirt-qemu 2>/dev/null; then
+   [ -d /etc/apparmor.d ] && [ -x "$TARGET/bin/vmm-host-tools" ] &&
+   ! grep -qF "\"$TARGET/**\"" /etc/apparmor.d/local/abstractions/libvirt-qemu 2>/dev/null; then
     if [ -t 0 ] && command -v sudo >/dev/null 2>&1; then
-        echo "launch: one-time libvirt/AppArmor setup for $PREFIX" >&2
-        sudo "$PREFIX/bin/vmm-host-tools" --libvirt-only ||
+        echo "launch: one-time libvirt/AppArmor setup for $TARGET" >&2
+        sudo "$TARGET/bin/vmm-host-tools" --libvirt-only ||
             echo "launch: host setup failed; VMs may not start" >&2
     else
-        echo "launch: AppArmor is not configured for $PREFIX; run: sudo $PREFIX/bin/vmm-host-tools --libvirt-only" >&2
+        echo "launch: AppArmor is not configured for $TARGET; run: sudo $TARGET/bin/vmm-host-tools --libvirt-only" >&2
     fi
 fi
 
 # On the first launch of a fresh profile, define the example domains. Later
 # launches only sync values into already-defined domains.
-if [ -z "${VMM_NO_SYNC:-}" ] && [ -x "$PREFIX/bin/vmm-define" ] &&
-   [ -f "$PREFIX/profile.conf" ] && command -v virsh >/dev/null 2>&1; then
+if [ -z "${VMM_NO_SYNC:-}" ] && [ -x "$TARGET/bin/vmm-define" ] &&
+   [ -f "$TARGET/profile.conf" ] && command -v virsh >/dev/null 2>&1; then
     if domains=$(virsh -c qemu:///session list --all --name 2>/dev/null) &&
        [ -z "$domains" ] &&
-       grep -qE '^[[:space:]]*UUID=""' "$PREFIX/profile.conf"; then
-        "$PREFIX/bin/vmm-define" --define ||
+       grep -qE '^[[:space:]]*UUID=""' "$TARGET/profile.conf"; then
+        "$TARGET/bin/vmm-define" --define ||
             echo "launch: could not define example domains; continuing" >&2
     fi
-    "$PREFIX/bin/vmm-define" --sync ||
+    "$TARGET/bin/vmm-define" --sync ||
         echo "launch: profile sync failed; continuing" >&2
 fi
 
-exec "$PREFIX/bin/virt-manager" "$@"
+exec "$TARGET/bin/virt-manager" "$@"

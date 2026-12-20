@@ -42,7 +42,7 @@ rc=0
 pkgs=()
 declare -A keep=()
 
-# Runtime dependencies are never removed; they are needed to run the prefix
+# Runtime dependencies are never removed; they are needed to run the target
 # long after the build, so build packages that doubled as runtime deps stay.
 if [ -f "$runtime_state" ]; then
     while IFS= read -r pkg; do

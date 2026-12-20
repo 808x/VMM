@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared helpers. Callers export VMM_ROOT/PREFIX/SRC/BUILD/STATE.
+# Shared helpers. Callers export VMM_ROOT/TARGET/SRC/BUILD/STATE.
 note() { printf '%s--%s %s\n' "${c_bold:-}${c_cyan:-}" "${c_reset:-}" "$*"; }
 warn() { printf '%sWARNING:%s %s\n' "${c_yellow:-}" "${c_reset:-}" "$*" >&2; }
 die() { printf '%sERROR:%s %s\n' "${c_red:-}" "${c_reset:-}" "$*" >&2; exit 1; }
@@ -59,9 +59,9 @@ vmm_root() {
     printf '%s' "$VMM_ROOT"
 }
 
-vmm_prefix() {
-    : "${VMM_PREFIX:?VMM_PREFIX is not set}"
-    printf '%s' "$VMM_PREFIX"
+vmm_target() {
+    : "${VMM_TARGET:?VMM_TARGET is not set}"
+    printf '%s' "$VMM_TARGET"
 }
 
 # "id like" from os-release; empty when unknown.
@@ -104,7 +104,7 @@ EOF
  Other
    --update                       resolve latest upstreams and rewrite the lock
    --list-patches                 list discovered patches
-   --prefix=DIR                   install prefix (default: ./prefix)
+   --target=DIR                   install target (default: ./target)
    --jobs=N                       parallel build jobs (default: nproc)
    --dxvk-tarball=FILE            use this dxvk-native tarball instead of building
    --dry-run                      resolve and report, change nothing
@@ -129,7 +129,7 @@ host/after for tools.  DEPS is a comma list and empty for "none".
 PATH is a repo-relative file for patches/tools and TAG=value;TAG=value
 for link modes.  Booleans are yes/no and are always present.
 
-Paths and flags come from the environment (VMM_SRC, VMM_BUILD, VMM_PREFIX,
+Paths and flags come from the environment (VMM_SRC, VMM_BUILD, VMM_TARGET,
 VMM_JOBS, VMM_CFLAGS, VMM_CXXFLAGS) plus the upstreams.conf locks.
 EOF
 }

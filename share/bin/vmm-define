@@ -5,7 +5,7 @@
 # other globals. Unset keys leave @KEY@ untouched; empty keys are filled here.
 #
 # Usage:
-#   vmm-define --profile FILE --prefix DIR [--write DIR] [--define] [--list]
+#   vmm-define --profile FILE --target DIR [--write DIR] [--define] [--list]
 #
 #   --write DIR   also write each rendered domain as DIR/<template>.xml
 #   --define      define each rendered domain with virsh, fixing name/uuid
@@ -15,7 +15,7 @@
 #   --list        print one line per VM and exit
 set -u
 
-PREFIX=""
+TARGET=""
 PROFILE=""
 WRITE_DIR=""
 DEFINE=0
@@ -29,7 +29,7 @@ note() { printf 'vmm-define: %s\n' "$*"; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --profile) PROFILE=${2:?--profile needs a value}; shift 2 ;;
-        --prefix) PREFIX=${2:?--prefix needs a value}; shift 2 ;;
+        --target) TARGET=${2:?--target needs a value}; shift 2 ;;
         --write) WRITE_DIR=${2:?--write needs a value}; shift 2 ;;
         --define) DEFINE=1; shift ;;
         --sync) SYNC=1; shift ;;
@@ -39,21 +39,21 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-if [ -z "$PREFIX" ]; then
-    # Installed at $PREFIX/bin/vmm-define.
-    PREFIX="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -z "$TARGET" ]; then
+    # Installed at $TARGET/bin/vmm-define.
+    TARGET="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fi
-[ -n "$PROFILE" ] || PROFILE="$PREFIX/profile.conf"
+[ -n "$PROFILE" ] || PROFILE="$TARGET/profile.conf"
 [ -f "$PROFILE" ] || die "no profile at $PROFILE"
-[ -d "$PREFIX" ] || die "no prefix at $PREFIX"
+[ -d "$TARGET" ] || die "no target at $TARGET"
 
-export PREFIX
+export TARGET
 # shellcheck disable=SC1090
 . "$PROFILE" || die "cannot source $PROFILE"
 [ -n "${VMS+x}" ] || die "$PROFILE does not set VMS=()"
 [ "${#VMS[@]}" -gt 0 ] || die "$PROFILE has an empty VMS=()"
 
-STATE_DIR="$PREFIX/state"
+STATE_DIR="$TARGET/state"
 STATE_FILE="$STATE_DIR/domains"
 mkdir -p "$STATE_DIR" 2>/dev/null || warn "cannot create $STATE_DIR"
 
@@ -146,7 +146,7 @@ abspath() {
     local p=$1
     case "$p" in
         /*) ;;
-        *) p="$PREFIX/$p" ;;
+        *) p="$TARGET/$p" ;;
     esac
     if command -v realpath >/dev/null 2>&1; then
         realpath -m -- "$p"
@@ -409,8 +409,8 @@ for fn in "${VMS[@]}"; do
     "$fn" >/dev/null 2>&1 || true
     tmplname=${TEMPLATE:-}
     [ -n "$tmplname" ] || { warn "$fn sets no TEMPLATE; skipped"; rc=1; continue; }
-    tmpl="$PREFIX/share/examples/$tmplname"
-    [ -f "$tmpl" ] || tmpl="$PREFIX/share/examples/$(basename "$tmplname")"
+    tmpl="$TARGET/share/examples/$tmplname"
+    [ -f "$tmpl" ] || tmpl="$TARGET/share/examples/$(basename "$tmplname")"
     if [ ! -f "$tmpl" ]; then
         warn "$fn: template not found: $tmpl"; rc=1; continue
     fi

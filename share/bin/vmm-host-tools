@@ -1,7 +1,7 @@
 #!/bin/bash
-# Install/refresh host-global pieces needed by a VMM prefix.
-# Must run as root: sudo <prefix>/bin/vmm-host-tools
-# No source tree needed; the helper is read from <prefix>/libexec.
+# Install/refresh host-global pieces needed by a VMM target.
+# Must run as root: sudo <target>/bin/vmm-host-tools
+# No source tree needed; the helper is read from <target>/libexec.
 set -eu
 
 vfio_only=0
@@ -16,17 +16,17 @@ if [ "$(id -u)" != 0 ]; then
     exit 1
 fi
 
-PREFIX="${VMM_PREFIX:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+TARGET="${VMM_TARGET:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 USER_NAME="${SUDO_USER:-${VMM_USER:-}}"
-[ -n "$USER_NAME" ] || USER_NAME="$(stat -c %U "$PREFIX" 2>/dev/null || echo root)"
+[ -n "$USER_NAME" ] || USER_NAME="$(stat -c %U "$TARGET" 2>/dev/null || echo root)"
 
 note() { printf -- '-- %s\n' "$*"; }
 
-note "configuring host for $PREFIX (owner $USER_NAME)"
+note "configuring host for $TARGET (owner $USER_NAME)"
 
 # 1. VFIO helper, sudoers rule and udev mode.
 install_vfio() {
-    local helper="${VMM_VFIO_HELPER:-$PREFIX/libexec/vmm-vfio-ctl}"
+    local helper="${VMM_VFIO_HELPER:-$TARGET/libexec/vmm-vfio-ctl}"
 
     if [ -f "$helper" ]; then
         install -d /usr/local/sbin
@@ -49,7 +49,7 @@ if [ "$libvirt_only" = 0 ]; then install_vfio; fi
 if [ "$vfio_only" = 1 ]; then exit 0; fi
 
 # 2. Parent traversal and ownership.
-d="$PREFIX"
+d="$TARGET"
 while [ -n "$d" ] && [ "$d" != / ]; do
     [ -d "$d" ] || break
     [ "$(stat -c %A "$d" 2>/dev/null | cut -c10)" = x ] || chmod o+x "$d" 2>/dev/null || true
@@ -57,7 +57,7 @@ while [ -n "$d" ] && [ "$d" != / ]; do
 done
 if [ -n "$USER_NAME" ] && [ "$USER_NAME" != root ] && id -u "$USER_NAME" >/dev/null 2>&1; then
     uid=$(id -u "$USER_NAME"); gid=$(id -gn "$USER_NAME")
-    chown -R "$uid:$gid" "$PREFIX" 2>/dev/null || note "warning: cannot chown $PREFIX to $USER_NAME"
+    chown -R "$uid:$gid" "$TARGET" 2>/dev/null || note "warning: cannot chown $TARGET to $USER_NAME"
 fi
 
 # 3. Session libvirtd cannot raise RLIMIT_CORE from an unprivileged user.
@@ -69,11 +69,11 @@ if [ -f "$uc" ] && ! grep -qE '^[[:space:]]*max_core[[:space:]]*=' "$uc"; then
     note "set max_core = 0 in $uc"
 fi
 
-# 4. AppArmor rules for the current prefix path (drop stale VMM blocks).
-marker="# VMM prefix: $PREFIX"
+# 4. AppArmor rules for the current target path (drop stale VMM blocks).
+marker="# VMM target: $TARGET"
 strip_old() {
-    awk -v marker="# VMM prefix:" '
-        index($0, marker) == 1 { skip = 1; next }
+    awk '
+        /^# VMM (prefix|target):/ { skip = 1; next }
         skip && /^  "/ { next }
         skip && /^$/ { skip = 0 }
         { print }
@@ -86,11 +86,11 @@ mkdir -p "$(dirname "$qa")" "$(dirname "$ld")"
 [ -f "$ld" ] && strip_old "$ld" || : > "$ld"
 {
     printf '%s\n' "$marker"
-    printf '  "%s/**" rwklix,\n' "$PREFIX"
+    printf '  "%s/**" rwklix,\n' "$TARGET"
     printf '  /usr/bin/** rix,\n'
     printf '  /usr/lib/** rix,\n'
-    if [ -f "$PREFIX/profile.conf" ]; then
-        awk -F'"' '/DISK=/ && $2 ~ /^\// { print $2 }' "$PREFIX/profile.conf" |
+    if [ -f "$TARGET/profile.conf" ]; then
+        awk -F'"' '/DISK=/ && $2 ~ /^\// { print $2 }' "$TARGET/profile.conf" |
         while IFS= read -r disk; do
             [ -n "$disk" ] || continue
             printf '  "%s" rwk,\n' "$disk"
@@ -98,8 +98,8 @@ mkdir -p "$(dirname "$qa")" "$(dirname "$ld")"
         done
     fi
 } >> "$qa"
-printf '%s\n  "%s/**" rwklix,\n' "$marker" "$PREFIX" >> "$ld"
-note "AppArmor rules refreshed for $PREFIX"
+printf '%s\n  "%s/**" rwklix,\n' "$marker" "$TARGET" >> "$ld"
+note "AppArmor rules refreshed for $TARGET"
 
 if command -v apparmor_parser >/dev/null 2>&1; then
     for f in /etc/apparmor.d/usr.sbin.libvirtd /etc/apparmor.d/libvirt/libvirt-*; do

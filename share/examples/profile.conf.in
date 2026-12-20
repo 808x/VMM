@@ -35,10 +35,10 @@ vm_macos() {
     NAME="macOS"
     UUID=""
     TEMPLATE="macos.xml.in"
-    OVMF_CODE="$PREFIX/share/firmware/OVMF/OVMF_CODE_4M.ms.fd"
-    OVMF_VARS="$PREFIX/share/firmware/OVMF/OVMF_VARS_4M.ms.fd"
+    OVMF_CODE="$TARGET/share/firmware/OVMF/OVMF_CODE_4M.ms.fd"
+    OVMF_VARS="$TARGET/share/firmware/OVMF/OVMF_VARS_4M.ms.fd"
     OVMF_NVRAM="$NVRAM_DIR/macOS_VARS.fd"
-    EMULATOR="$PREFIX/bin/vmm-qemu"
+    EMULATOR="$TARGET/bin/vmm-qemu"
     MAXIMUMMEM="10485760"
     CURRENTMEM="10485760"
     VCPUS="8"
@@ -46,8 +46,8 @@ vm_macos() {
     DISK="/var/lib/libvirt/images/macOS/macOS.qcow2"
     BOOT_DISK="/var/lib/libvirt/images/macOS/OpenCore.qcow2"
     INSTALLER="/var/lib/libvirt/images/macOS/Recovery.img"
-    REIMS_ROM="$PREFIX/share/firmware/ReimsGraphics.rom"
-    RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(stat -c %u "$PREFIX" 2>/dev/null || id -u)}"
+    REIMS_ROM="$TARGET/share/firmware/ReimsGraphics.rom"
+    RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(stat -c %u "$TARGET" 2>/dev/null || id -u)}"
     MAC="52:54:00:00:00:02"
 }
 
@@ -55,10 +55,10 @@ vm_cachyos() {
     NAME="CachyOS"
     UUID=""
     TEMPLATE="cachyos.xml.in"
-    OVMF_CODE="$PREFIX/share/firmware/OVMF/OVMF_CODE_4M.ms.fd"
-    OVMF_VARS="$PREFIX/share/firmware/OVMF/OVMF_VARS_4M.ms.fd"
+    OVMF_CODE="$TARGET/share/firmware/OVMF/OVMF_CODE_4M.ms.fd"
+    OVMF_VARS="$TARGET/share/firmware/OVMF/OVMF_VARS_4M.ms.fd"
     OVMF_NVRAM="$NVRAM_DIR/CachyOS_VARS.fd"
-    EMULATOR="$PREFIX/bin/vmm-qemu"
+    EMULATOR="$TARGET/bin/vmm-qemu"
     MAC="52:54:00:00:00:03"
     #DISK="/path/to/CachyOS.qcow2"
     VCPUS="$VCPUS_SHARED"
@@ -74,10 +74,10 @@ vm_windows() {
     NAME="Windows"
     UUID=""
     TEMPLATE="windows.xml.in"
-    OVMF_CODE="$PREFIX/share/firmware/OVMF/OVMF_CODE_4M.ms.fd"
-    OVMF_VARS="$PREFIX/share/firmware/OVMF/OVMF_VARS_4M.ms.fd"
+    OVMF_CODE="$TARGET/share/firmware/OVMF/OVMF_CODE_4M.ms.fd"
+    OVMF_VARS="$TARGET/share/firmware/OVMF/OVMF_VARS_4M.ms.fd"
     OVMF_NVRAM="$NVRAM_DIR/Windows_VARS.fd"
-    EMULATOR="$PREFIX/bin/vmm-qemu"
+    EMULATOR="$TARGET/bin/vmm-qemu"
     MAC="52:54:00:00:00:01"
     #DISK="/path/to/Windows 11.qcow2"
     VCPUS="$VCPUS_SHARED"
@@ -88,7 +88,7 @@ vm_windows() {
 }
 
 # [memory]
-# All values in KiB (free -k, not free -m).  The result tracks the host: a
+# All values in KiB (/proc/meminfo).  The result tracks the host: a
 # 31 GiB machine gets ~13.5 GiB max, an 8 GiB machine ~4 GiB, with a floor
 # of a quarter of the host (capped at 4 GiB).
 GIB=1048576
@@ -96,7 +96,7 @@ MEM_SLACK=1000
 HOST_RESERVE=$(( (GIB + MEM_SLACK) * 2 ))
 VENUS_RESERVE=$(( 2 * GIB ))
 CURRENT_RATIO=60   # boot allocation as a percentage of the ceiling
-TOTAL_MEM=$(free -k | awk '/^Mem:/ {print $2}')
+TOTAL_MEM=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
 FLOOR=$(( TOTAL_MEM / 4 ))
 [ "$FLOOR" -gt $(( 4 * GIB )) ] && FLOOR=$(( 4 * GIB ))
 

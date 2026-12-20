@@ -1,17 +1,15 @@
 /build/
-/prefix/
+/target/
 /src/
 /docs/
 __pycache__/
 *.pyc
 *.bak
 /archive/
-/prefix_bak/
+/target_bak/
 
-/tests/replay-touchpad
-/tests/replay-hold
-/prefix.old/
-/prefix.new/
+/target.old/
+/target.new/
 /state/
 
 /share/vendor/libreims-vgpu*.tar.gz

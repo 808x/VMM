@@ -48,12 +48,12 @@ dry_run=0
 list=0
 clean_sources=0
 clean_deps=0
-prefix="$ROOT/prefix"
-# A copied tree may keep the prefix under src/.
-if [ -d "$SELF_DIR/prefix" ]; then
-    cd "$SELF_DIR/prefix"
-elif [ -d "$SELF_DIR/src/prefix" ]; then
-    cd "$SELF_DIR/src/prefix"
+target="$ROOT/target"
+# A copied tree may keep the target under src/.
+if [ -d "$SELF_DIR/target" ]; then
+    cd "$SELF_DIR/target"
+elif [ -d "$SELF_DIR/src/target" ]; then
+    cd "$SELF_DIR/src/target"
 fi
 jobs="$(nproc 2>/dev/null || echo 4)"
 dxvk_tarball="${DXVK_NATIVE_TARBALL:-}"
@@ -468,7 +468,7 @@ _tool_exec() {
     [ -n "$flag" ] || die "_tool_exec: empty flag"
     [ -n "$path" ] || die "unknown tool '$flag'"
     [ -f "$DIR/$path" ] || die "tool script missing: $path"
-    local -a env=(VMM_ROOT="$DIR" VMM_PREFIX="$prefix" VMM_SRC="$SRC"
+    local -a env=(VMM_ROOT="$DIR" VMM_TARGET="$target" VMM_SRC="$SRC"
                   VMM_BUILD="$BUILD" VMM_STATE="$STATE" VMM_USER="${SUDO_USER:-$(id -un)}")
     if [ "$elevate" = yes ] && [ "$sudo" = yes ]; then
         as_root env "${env[@]}" bash "$DIR/$path" "$@"
@@ -550,7 +550,7 @@ while [ $# -gt 0 ]; do
             done
             shift ;;
         --update) update=1; shift ;;
-        --prefix=*) prefix="${1#*=}"; shift ;;
+        --target=*) target="${1#*=}"; shift ;;
         --jobs=*) jobs="${1#*=}"; shift ;;
         --dxvk-tarball=*) dxvk_tarball="${1#*=}"; shift ;;
         --dry-run) dry_run=1; shift ;;
@@ -646,7 +646,7 @@ for check in "virt-manager:${vm_lock#v}" "qemu:$qemu_lock" "dxvk-native:${dxvk_l
 done
 
 if [ "$dry_run" = 1 ]; then
-    note "prefix: $prefix"
+    note "target: $target"
     note "locks: virt-manager $vm_lock, qemu $qemu_lock, vmvga ${vmvga_lock%????????????????????????}, virgl ${virgl_lock%????????????????????????}, dxvk $dxvk_lock"
 fi
 if [ "$dry_run" = 1 ]; then
@@ -832,7 +832,7 @@ menu_path_line() {
     printf '           %s%s%s\n' "$colour" "$text" "$c_reset"
 }
 
-# Fold text into width w, using prefix p for the first line and rest for
+# Fold text into width w, using first for the first line and rest for
 menu_folded() {
     local first="$1" rest="$2" width="$3" colour="$4" text="$5" line flag=1
     [ "$width" -lt 12 ] && width=12
@@ -1164,12 +1164,12 @@ menu_render_review() {
     menu_section "REVIEW & RUN"
     menu_subsection "Selected"
     local l v
-    for l in deps cleanup misc prefix; do
+    for l in deps cleanup misc target; do
         case "$l" in
             deps) v=$depstr; colour=$c_deps ;;
             cleanup) v=${clean:-none}; colour=$c_warning ;;
             misc) v=${misc:-none}; colour=$c_warning ;;
-            prefix) v=$prefix; colour=$c_text ;;
+            target) v=$target; colour=$c_text ;;
         esac
         menu_folded "       $(printf '%-14s ' "$l")" '                       ' \
             "$((MENU_COLS - 22))" "$colour" "$v"
@@ -1245,7 +1245,7 @@ menu_render() {
         menu_render_page
     fi
     if [ -n "$MENU_PAGE_WARN" ] || [ -n "$menu_warn" ] || [ -n "$menu_error" ]; then
-        local line nc prefix rest
+        local line nc lead rest
         printf '\n'
         while IFS= read -r line; do
             [ -n "$line" ] || continue
@@ -1253,15 +1253,15 @@ menu_render() {
                 '[!]'*) nc="$c_warning" ;;
                 *) nc="$c_error" ;;
             esac
-            prefix=${line%%:*}
-            if [ "$prefix" != "$line" ]; then
-                prefix="$prefix:"
-                rest=${line#"$prefix"}
+            lead=${line%%:*}
+            if [ "$lead" != "$line" ]; then
+                lead="$lead:"
+                rest=${line#"$lead"}
             else
                 rest=""
             fi
             printf '%s%s%s%s%s\n' \
-                "$c_bold$nc" "$prefix" "$c_reset$nc" "$rest" "$c_reset"
+                "$c_bold$nc" "$lead" "$c_reset$nc" "$rest" "$c_reset"
         done <<EOF
 $MENU_PAGE_WARN
 $menu_warn
@@ -1757,7 +1757,7 @@ build_component() {
     (
         env -i PATH="$PATH" HOME="${HOME:-/root}" \
             VMM_ROOT="$DIR" VMM_SRC="$SRC" VMM_BUILD="$BUILD" \
-            VMM_PREFIX="$prefix" VMM_JOBS="$jobs" \
+            VMM_TARGET="$target" VMM_JOBS="$jobs" \
             VMM_DXVK_TARBALL="${VMM_DXVK_TARBALL:-}" \
             VMM_REIMS_TARBALL="${VMM_REIMS_TARBALL:-}" \
             VMM_GTK_PRESENT_TARBALL="${VMM_GTK_PRESENT_TARBALL:-}" \
@@ -1779,7 +1779,7 @@ build_component() {
 }
 
 install_firmware() {
-    VMM_PREFIX="$prefix" VMM_BUILD="$BUILD" \
+    VMM_TARGET="$target" VMM_BUILD="$BUILD" \
     VMM_OVMF_MODE="$ovmf_mode" VMM_OVMF_CODE="$ovmf_code" \
     VMM_OVMF_VARS="$ovmf_vars" \
         "$DIR/tools/build.sh" artifact firmware ||
@@ -1787,44 +1787,44 @@ install_firmware() {
 }
 
 build_embed_shim() {
-    VMM_PREFIX="$prefix" CC="${CC:-cc}" \
+    VMM_TARGET="$target" CC="${CC:-cc}" \
         "$DIR/tools/build.sh" artifact qemu-shim ||
         die "embed shim build failed"
 }
 
 install_launchers() {
-    mkdir -p "$prefix/bin" "$prefix/libexec" "$prefix/state" "$prefix/run"
-    install -m 0755 "$DIR/share/launch.sh" "$prefix/launch.sh" ||
+    mkdir -p "$target/bin" "$target/libexec" "$target/state" "$target/run"
+    install -m 0755 "$DIR/share/launch.sh" "$target/launch.sh" ||
         die "cannot install launcher"
     ensure_front_links
-    install -m 0755 "$DIR/share/bin/vmm-qemu" "$prefix/bin/vmm-qemu"
-    install -m 0755 "$DIR/share/bin/vmm-relocate" "$prefix/bin/vmm-relocate"
-    install -m 0755 "$DIR/share/bin/vmm-vfio-ctl" "$prefix/libexec/vmm-vfio-ctl"
-    install -m 0755 "$DIR/share/bin/vmm-host-tools" "$prefix/bin/vmm-host-tools"
-    install -m 0755 "$DIR/share/bin/vmm-define" "$prefix/bin/vmm-define"
-    mkdir -p "$prefix/share/icons"
-    install -m 0644 "$DIR/share/icons/vmm.png" "$prefix/share/icons/vmm.png"
+    install -m 0755 "$DIR/share/bin/vmm-qemu" "$target/bin/vmm-qemu"
+    install -m 0755 "$DIR/share/bin/vmm-relocate" "$target/bin/vmm-relocate"
+    install -m 0755 "$DIR/share/bin/vmm-vfio-ctl" "$target/libexec/vmm-vfio-ctl"
+    install -m 0755 "$DIR/share/bin/vmm-host-tools" "$target/bin/vmm-host-tools"
+    install -m 0755 "$DIR/share/bin/vmm-define" "$target/bin/vmm-define"
+    mkdir -p "$target/share/icons"
+    install -m 0644 "$DIR/share/icons/vmm.png" "$target/share/icons/vmm.png"
     build_embed_shim
     if [ "$vm_bin" = link ]; then
         note "linking virt-manager from $vm_link"
-        cat > "$prefix/bin/virt-manager" <<EOF
+        cat > "$target/bin/virt-manager" <<EOF
 #!/bin/bash
 # VMM linked virt-manager; do not rewrite
 exec "$vm_link" "\$@"
 EOF
-        chmod 0755 "$prefix/bin/virt-manager"
+        chmod 0755 "$target/bin/virt-manager"
     fi
     install_firmware
     install_examples
-    if [ ! -f "$prefix/profile.conf" ]; then
-        install -m 0644 "$DIR/share/examples/profile.conf.in" "$prefix/profile.conf" ||
+    if [ ! -f "$target/profile.conf" ]; then
+        install -m 0644 "$DIR/share/examples/profile.conf.in" "$target/profile.conf" ||
             die "missing $DIR/share/examples/profile.conf.in"
     fi
 }
 
 # launcher renders from these copies, never from the source tree.
 install_examples() {
-    local src="$DIR/share/examples" dst="$prefix/share/examples"
+    local src="$DIR/share/examples" dst="$target/share/examples"
     [ -d "$src" ] || return 0
     mkdir -p "$dst" || { warn "cannot create $dst"; return 0; }
     cp -f "$src/"*.xml.in "$dst/" 2>/dev/null || true
@@ -1835,7 +1835,7 @@ install_examples() {
 # Front scripts live at the install root and point into the tree. The copy
 # branch covers filesystems without symlink support (NTFS, SMB2).
 ensure_front_links() {
-    local rel="$prefix/launch.sh" dst="$ROOT/launch.sh"
+    local rel="$target/launch.sh" dst="$ROOT/launch.sh"
     [ "$ROOT" = "$DIR" ] && return 0
     [ -x "$rel" ] || return 0
     if vmm_link_or_copy "$rel" "$dst"; then
@@ -1944,13 +1944,13 @@ if [ "$ovmf_mode" = build ]; then
 fi
 
 if [ "$qemu_bin" = link ]; then
-    mkdir -p "$prefix/state"
+    mkdir -p "$target/state"
     note "reusing $qemu_link; profile and virgl are not built"
-    vmm_link_or_copy "$qemu_link" "$prefix/state/qemu"
+    vmm_link_or_copy "$qemu_link" "$target/state/qemu"
 fi
 
 if [ "$qemu_bin" = compile ]; then
-    rm -f "$prefix/state/qemu"
+    rm -f "$target/state/qemu"
     fetch_virgl
     build_component qemu
 fi
@@ -1959,14 +1959,14 @@ if [ "$qemu_bin" = compile ] || [ "$qemu_bin" = link ] ||
    [ "$vm_bin" = compile ] || [ "$vm_bin" = link ]; then
     install_launchers || die "launcher install failed"
     run_tools_phase define
-    "$DIR/share/bin/vmm-relocate" "$prefix" || die "prefix relocation failed"
+    "$DIR/share/bin/vmm-relocate" "$target" || die "target relocation failed"
     if command -v virsh >/dev/null 2>&1 &&
-       [ -x "$prefix/bin/vmm-define" ] && [ -f "$prefix/profile.conf" ]; then
-        "$prefix/bin/vmm-define" --define ||
+       [ -x "$target/bin/vmm-define" ] && [ -f "$target/profile.conf" ]; then
+        "$target/bin/vmm-define" --define ||
             warn "could not define domains; launch will retry"
     fi
 else
-    mkdir -p "$prefix"
+    mkdir -p "$target"
     install_firmware
 fi
 ensure_front_links

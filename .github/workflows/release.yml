@@ -1,4 +1,4 @@
-name: Prebuilt prefix release
+name: Prebuilt target release
 
 on:
   workflow_dispatch:
@@ -39,7 +39,7 @@ jobs:
         run: |
           set -eu
           sudo env VMM_ROOT="$GITHUB_WORKSPACE" \
-               VMM_PREFIX="/path/to/VMM" \
+               VMM_TARGET="/path/to/VMM" \
                VMM_STATE="$GITHUB_WORKSPACE/state" \
                bash tools/host/0001-deps.sh --install build,runtime
           # QEMU 11.2's configure requires Python >= 3.12; bookworm ships 3.11.
@@ -57,11 +57,11 @@ jobs:
             sh -s -- -y --no-modify-path --profile minimal --default-toolchain nightly-2026-11-03
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - name: Build the prefix
+      - name: Build the target
         run: |
           set -eu
           ./install.sh \
-            --prefix=/path/to/VMM \
+            --target=/path/to/VMM \
             --qemu:bin=compile \
             --qemu:patch=reims,vmvga,gtk-egl,spice-gl,gtk-present,reims-gtk,virgl-gtk,vmvga-gtk,usb-trackpad,usb-kbdremap \
             --virtmgr:bin=compile \
@@ -70,7 +70,7 @@ jobs:
             --ovmf:patch=nomessage,nosplash \
             --tool=xml,verify
 
-      - name: Scrub runtime state and prepare release prefix
+      - name: Scrub runtime state and prepare release target
         env:
           TAG: ${{ inputs.tag }}
         run: |
@@ -85,7 +85,7 @@ jobs:
 
           # Bookworm's libaio SONAME is libaio.so.1; Debian 13/Ubuntu 24.04
           # renamed the package/soname to libaio.so.1t64. Carry the old name
-          # in prefix/lib so one glibc-2.36 build loads on newer distros too.
+          # in target/lib so one glibc-2.36 build loads on newer distros too.
           libaio=$(LD_LIBRARY_PATH= ldd "$P/bin/qemu-system-x86_64" |
             awk '/libaio\.so\.1 =>/ { print $3; exit }')
           [ -n "$libaio" ] || {
@@ -134,7 +134,7 @@ jobs:
 
           {
             printf '%s\n' \
-              'VMM prebuilt prefix' \
+              'VMM prebuilt target' \
               "Tag: $TAG" \
               "Source: https://github.com/808x/VMM/tree/${GITHUB_SHA}" \
               "Commit: ${GITHUB_SHA}" \
@@ -159,11 +159,11 @@ jobs:
               'The matching source and patches are in the repository at the commit above.'
           } > "$P/RELEASE-INFO.txt"
 
-          # The build prefix is /path/to/VMM; vmm-relocate after extraction
+          # The build target is /path/to/VMM; vmm-relocate after extraction
           # rewrites those paths to wherever the files are unpacked.
           if grep -RIl --binary-files=without-match "$GITHUB_WORKSPACE" "$P" 2>/dev/null |
              grep -q .; then
-            echo 'build workspace path leaked into prefix text files' >&2
+            echo 'build workspace path leaked into target text files' >&2
             exit 1
           fi
 
@@ -196,9 +196,9 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: VMM prebuilt ${{ inputs.tag }} (x86_64 Linux)
           body: |
-            **VMM ${{ inputs.tag }} — portable VM manager for Linux (prebuilt x86_64 prefix)**
+            **VMM ${{ inputs.tag }} — portable VM manager for Linux (prebuilt x86_64 target)**
 
-            VMM bundles pinned QEMU 11.2.0, a patched virt-manager 5.1, OVMF and a curated patch stack for Windows, Linux and macOS guests. This release contains the ready-built prefix at the archive root — no source build required.
+            VMM bundles pinned QEMU 11.2.0, a patched virt-manager 5.1, OVMF and a curated patch stack for Windows, Linux and macOS guests. This release contains the ready-built target at the archive root — no source build required.
 
             ### Quick start
 

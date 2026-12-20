@@ -170,11 +170,11 @@ have_lib() {
     return 1
 }
 
-# Runtime check: the deployed prefix loads these at run time, so test
+# Runtime check: the deployed target loads these at run time, so test
 # sonames and GI typelibs rather than -dev pkg-config files.
 runtime_deps_check() {
     command -v python3 >/dev/null 2>&1 || pkg_missing+=("cmd:python3")
-    command -v free >/dev/null 2>&1 || pkg_missing+=("cmd:free")
+    command -v passt >/dev/null 2>&1 || pkg_missing+=("cmd:passt")
     if ! command -v libvirtd >/dev/null 2>&1 &&
        [ ! -x /usr/sbin/libvirtd ] && [ ! -x /usr/bin/libvirtd ]; then
         pkg_missing+=("libvirtd")
@@ -288,7 +288,7 @@ install_runtime_deps() {
                   libdrm libepoxy mesa vulkan-icd-loader libx11 libxkbcommon libxml2 libvirt
                   libvirt-glib gtk-vnc libosinfo gtksourceview4 vte3 libcacard dtc
                   pixman zlib libslirp gnutls pipewire libpulse
-                  alsa-lib liburing libaio zstd libpng libjpeg-turbo libsasl procps-ng"
+                  alsa-lib liburing libaio zstd libpng libjpeg-turbo libsasl passt"
             ;;
         *debian*|*ubuntu*)
             pkgs="python3 python3-gi python3-gi-cairo python3-cairo
@@ -300,7 +300,7 @@ install_runtime_deps() {
                   libusb-1.0-0 libdrm2 libepoxy0 libgbm1
                   libvulkan1 libx11-6 libxkbcommon0 libxml2
                   libvirt-daemon-system libvirt-clients
-                  libpixman-1-0 libslirp0 zlib1g procps mesa-vulkan-drivers"
+                  libpixman-1-0 libslirp0 zlib1g passt mesa-vulkan-drivers"
             ;;
         *fedora*|*rhel*|*centos*)
             pkgs="python3 python3-gobject python3-cairo python3-libvirt python3-libxml2
@@ -310,7 +310,7 @@ install_runtime_deps() {
                   libvirt-daemon-config-network libvirt-glib gtksourceview4 vte291
                   pixman zlib libslirp gnutls pipewire-libs
                   pulseaudio-libs alsa-lib liburing libaio libcacard libfdt
-                  cyrus-sasl-lib libpng libjpeg-turbo libzstd procps-ng mesa-vulkan-drivers"
+                  cyrus-sasl-lib libpng libjpeg-turbo libzstd passt mesa-vulkan-drivers"
             ;;
         *) die "unknown distro; install GTK3, python3-gi, libvirt and Vulkan manually" ;;
     esac

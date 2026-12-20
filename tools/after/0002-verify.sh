@@ -10,26 +10,26 @@ set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../lib.sh"
 
-prefix=$(vmm_prefix)
+target=$(vmm_target)
 rc=0
 section "verify"
 
-if [ -x "$prefix/bin/vmm-qemu" ]; then
-    "$prefix/bin/vmm-qemu" -version 2>/dev/null | head -1 || rc=1
+if [ -x "$target/bin/vmm-qemu" ]; then
+    "$target/bin/vmm-qemu" -version 2>/dev/null | head -1 || rc=1
 fi
-if [ -x "$prefix/launch.sh" ]; then
-    note "launcher: $prefix/launch.sh"
+if [ -x "$target/launch.sh" ]; then
+    note "launcher: $target/launch.sh"
 else
-    warn "launcher missing: $prefix/launch.sh"
+    warn "launcher missing: $target/launch.sh"
     rc=1
 fi
-if [ -d "$prefix/share/firmware/OVMF" ]; then
+if [ -d "$target/share/firmware/OVMF" ]; then
     for f in OVMF_CODE_4M.fd OVMF_VARS_4M.fd; do
-        [ -e "$prefix/share/firmware/OVMF/$f" ] ||
-            { warn "firmware missing: $prefix/share/firmware/OVMF/$f"; rc=1; }
+        [ -e "$target/share/firmware/OVMF/$f" ] ||
+            { warn "firmware missing: $target/share/firmware/OVMF/$f"; rc=1; }
     done
 fi
-if [ -e "$prefix/state/qemu" ] || [ -d "$prefix/qemu" ]; then
-    note "qemu: $prefix/state/qemu"
+if [ -e "$target/state/qemu" ] || [ -d "$target/qemu" ]; then
+    note "qemu: $target/state/qemu"
 fi
 [ "$rc" = 0 ] && note "verify: ok" || warn "verify: issues above"

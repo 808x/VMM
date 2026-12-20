@@ -2,13 +2,17 @@
 """Replay the QEMU patch stack onto a pristine tree and report conflicts.
 
 Usage:
-    tests/verify-patches.py TARBALL [--compare DIR] [--work DIR] [--keep]
+    tests/0001-verify-patches.py TARBALL [--compare DIR] [--work DIR] [--keep]
 
-Applies patches/qemu/* in filename order (the .sh overlay runs in place),
-installs each patch's module tree (VMM_MODULES header, or the default
-<patchedir>/modules/<stem>), and prints a per-patch failure count.
---compare diffs the result against a reference tree (for the locked
-upstream, where the replay should reproduce the build tree exactly).
+Applies patches/qemu/* in filename order (the .sh wrappers run in place and
+pull their VMM_SOURCE checkout), installs each patch's module tree
+(VMM_MODULES header, or the default <patchedir>/modules/<stem>), and prints
+a per-patch failure count.  --compare diffs the result against a reference
+tree (for the locked upstream, where the replay should reproduce the build
+tree exactly).
+
+VMM_SOURCE checkouts are read from $VMM_<NAME>_SRC (for example
+VMM_HIDKIT_SRC) or $VMM_SRC_DIR/<name>, then src/<name> and archive/src/<name>.
 """
 
 import argparse
@@ -22,11 +26,6 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATCH_DIR = os.path.join(ROOT, 'patches', 'qemu')
-OVERLAY = os.path.join(PATCH_DIR, '0002-vmvga.sh')
-OVERLAY_SRC = os.path.join(ROOT, 'src', 'vmvga')
-if not os.path.isdir(OVERLAY_SRC):
-    OVERLAY_SRC = os.path.join(ROOT, 'archive', 'src', 'vmvga')
-
 IGNORED = ('__pycache__', '.git', '.vmm-patched', 'scratch')
 
 
@@ -34,40 +33,71 @@ def read(path):
     return open(path, encoding='utf-8', errors='replace').read()
 
 
+def header_field(patch, key):
+    m = re.search(r'(?m)^#\s*' + re.escape(key) + r':\s*(\S.*?)\s*$',
+                  read(patch))
+    return m.group(1) if m else ''
+
+
 def module_dir(patch):
-    text = read(patch)
-    m = re.search(r'(?m)^# VMM_MODULES:\s*(\S+)', text)
-    if m:
-        return os.path.join(ROOT, m.group(1))
+    mod = header_field(patch, 'VMM_MODULES')
+    if mod:
+        return os.path.join(ROOT, mod)
     stem = os.path.basename(patch)[:-6]
     return os.path.join(os.path.dirname(patch), 'modules', stem)
 
 
+def source_dir(key):
+    env = 'VMM_' + re.sub(r'[^A-Za-z0-9]+', '_', key).upper() + '_SRC'
+    src_root = os.environ.get('VMM_SRC_DIR') or os.path.join(ROOT, 'src')
+    candidates = [
+        os.environ.get(env),
+        os.path.join(src_root, key),
+        os.path.join(ROOT, 'src', key),
+        os.path.join(ROOT, 'archive', 'src', key),
+    ]
+    for path in candidates:
+        if path and os.path.isdir(path):
+            return os.path.abspath(path)
+    sys.exit('%s: missing source checkout; set %s or clone into %s'
+             % (key, env, os.path.join(src_root, key)))
+
+
 def apply_patch(tree, patch):
-    fails = 0
-    for section in re.split(r'(?m)^(?=diff --git )', read(patch)):
-        if '@@' not in section:
-            continue
-        r = subprocess.run(['git', 'apply', '--whitespace=nowarn', '-'],
-                           cwd=tree, input=section.encode(),
-                           capture_output=True)
-        if r.returncode:
-            fails += 1
-            first = (r.stderr.decode(errors='replace').splitlines() or [''])[0]
-            print('  FAIL %s: %s' % (os.path.basename(patch), first[:110]))
+    """Apply one .patch file the same way tools/build.sh does: whole-file
+    git apply first, then the context-style GNU patch fallback."""
+    name = os.path.basename(patch)
+    r = subprocess.run(['git', 'apply', '--whitespace=nowarn', patch],
+                       cwd=tree, capture_output=True)
+    if r.returncode:
+        body = subprocess.run(
+            ['sed', '/^--- a\\//,$!d', patch], capture_output=True, check=True,
+        ).stdout
+        p = subprocess.run(
+            ['patch', '-p1', '--forward', '--batch',
+             '--no-backup-if-mismatch'],
+            cwd=tree, input=body, capture_output=True)
+        if p.returncode:
+            fails = 1
+            out = (p.stderr or p.stdout).decode(errors='replace').splitlines()
+            first = out[0] if out else 'patch failed'
+            print('  FAIL %s: %s' % (name, first[:110]))
+            return 1
     mod = module_dir(patch)
     if os.path.isdir(mod):
         shutil.copytree(mod, tree, dirs_exist_ok=True)
-    return fails
+    return 0
 
 
-def run_overlay(tree):
+def run_wrapper(tree, patch):
+    key = header_field(patch, 'VMM_SOURCE')
     env = dict(os.environ,
-               VMM_SOURCE_DIR=OVERLAY_SRC,
+               VMM_SOURCE_DIR=source_dir(key) if key else '',
                VMM_SRC=tree,
                VMM_BUILD=os.path.join(ROOT, 'build'),
-               VMM_ENGINE='qemu')
-    r = subprocess.run(['bash', OVERLAY, tree], env=env)
+               VMM_ENGINE='qemu',
+               VMM_FLAG=header_field(patch, 'VMM_FLAG'))
+    r = subprocess.run(['bash', patch, tree], env=env)
     return 0 if r.returncode == 0 else 1
 
 
@@ -110,12 +140,14 @@ def main():
 
     failed = 0
     for patch in sorted(glob.glob(PATCH_DIR + '/*')):
+        name = os.path.basename(patch)
         if patch.endswith('.sh'):
-            failed += run_overlay(tree)
-            print(os.path.basename(patch), 'overlay')
+            n = run_wrapper(tree, patch)
+            print(name, 'ok' if not n else 'failed')
+            failed += n
         elif patch.endswith('.patch'):
             n = apply_patch(tree, patch)
-            print(os.path.basename(patch), 'fail', n)
+            print(name, 'fail', n)
             failed += n
     print('TOTAL FAILED SECTIONS:', failed)
 
