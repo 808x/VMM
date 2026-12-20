@@ -396,13 +396,23 @@ vendor_artifact() {
     printf '%s\n' "$out"
 }
 
+# External VMM_SOURCE repositories are part of a patch unit's identity.
+patch_source_ref() {
+    local file="$1" skey
+    skey=$(header_field "$file" VMM_SOURCE)
+    [ -n "$skey" ] || return 0
+    printf '%s %s\n' "$skey" "$(conf_get "$skey" lock 2>/dev/null || true)"
+}
+
 # Hash a resolved patch set: the same key for a tree stamp or a vendor cache.
 patchset_hash() {
     local eng="$1"; shift
-    local g rel moddir
+    local g rel moddir src_ref
     for g in "$@"; do
         rel=$(patch_rel "$eng" "$g") || die "$eng/$g: unknown patch"
         printf '%s %s\n' "$g" "$(md5sum "$ROOT/$rel" | cut -d" " -f1)"
+        src_ref=$(patch_source_ref "$ROOT/$rel")
+        [ -n "$src_ref" ] && printf 'source %s\n' "$src_ref"
         moddir="$ROOT/$(patch_modules_dir "$rel")"
         if [ -d "$moddir" ]; then
             ( cd "$moddir" && find . -type f -print0 | LC_ALL=C sort -z |
@@ -1196,7 +1206,7 @@ do_ovmf() {
 }
 
 build_engine() {
-    local eng="${1:-}" patches="${2:-}" stamp wanted g rel lock moddir
+    local eng="${1:-}" patches="${2:-}" stamp wanted g rel lock moddir src_ref
     : "${VMM_PREFIX:?VMM_PREFIX is not set}"
     stamp="$VMM_PREFIX/.vmm-build-$eng"
 
@@ -1211,6 +1221,8 @@ build_engine() {
     for g in $(patch_resolve "$eng" "$patches"); do
         rel=$(patch_rel "$eng" "$g")
         [ -f "$ROOT/$rel" ] && wanted="$wanted $(md5sum "$ROOT/$rel" | cut -d' ' -f1)"
+        src_ref=$(patch_source_ref "$ROOT/$rel")
+        [ -n "$src_ref" ] && wanted="$wanted $src_ref"
         moddir="$ROOT/$(patch_modules_dir "$rel")"
         if [ -d "$moddir" ]; then
             wanted="$wanted $(cd "$moddir" && find . -type f -print0 |

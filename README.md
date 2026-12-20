@@ -217,10 +217,10 @@ sudo dnf install python3 python3-gobject python3-cairo python3-libvirt \
 | `gtk-egl` | yes | Keep GTK/EGL consoles alive: clear stuck GL-block state, skip swaps for hidden windows, re-blit on focus, and allow a refresh-rate override. |
 | `spice-gl` | yes | Keep SPICE channels (agent, USB, clipboard) usable alongside a GL console. |
 | `gtk-present` | no | Generic GTK Vulkan presenter plumbing for direct scanouts, including geometry tracking for input. Pulled in automatically by `virgl-gtk`, `vmvga-gtk` and `reims-gtk`. |
-| `usb-trackpad` | yes | Precision Touchpad (PTP) or Apple trackpad with multi-touch, evdev input and a visible guest cursor. Works independently of the GPU presentation patches. |
-| `usb-kbdremap` | no | Keyboard remap profiles for `usb-kbd`; the macOS profile swaps Ctrl/Cmd and fixes PrintScreen/Delete. |
+| `usb-trackpad` | yes | Pull the QEMU-HIDKit overlay: Precision Touchpad (PTP) or Apple trackpad with multi-touch, evdev input and a visible guest cursor. Works independently of the GPU presentation patches. |
+| `usb-kbdremap` | no | Pull QEMU-HIDKit's keyboard remap profiles for `usb-kbd`; the macOS profile swaps Ctrl/Cmd and fixes PrintScreen/Delete. |
 
-Presentation dependencies are explicit and layered: `reims-gtk`, `virgl-gtk` and `vmvga-gtk` declare what they need instead of relying on patch-order context, and `usb-trackpad` needs none of them. The common presenter backend is built as a separate `vmm-gtk` library artifact from the reusable Vulkan presenter crates.
+Presentation dependencies are explicit and layered: `reims-gtk`, `virgl-gtk` and `vmvga-gtk` declare what they need instead of relying on patch-order context, and `usb-trackpad` needs none of them. The common presenter backend is built as a separate `vmm-gtk` library artifact from the reusable Vulkan presenter crates. Both HID flags pull the same pinned QEMU-HIDKit source; `usb-trackpad` and `usb-kbdremap` remain independently selectable.
 
 </details>
 
@@ -300,7 +300,7 @@ prefix/
   state/ run/               UUID state and runtime files
 ```
 
-- Upstream locks (QEMU 11.2.0, virt-manager v5.1.0, vmvga `d5bb723f…`, virglrenderer `18dbf187…`, dxvk-native v3.2.1, reims `3731afd9…`) live in `tools/upstreams.conf`; the generic `vmm-gtk` presenter artifact builds from the reusable presenter crates in that pinned reims tree.
+- Upstream locks (QEMU 11.2.0, virt-manager v5.1.0, vmvga `d5bb723f…`, hidkit `516a760…`, virglrenderer `18dbf187…`, dxvk-native v3.2.1, reims `3731afd9…`) live in `tools/upstreams.conf`; the generic `vmm-gtk` presenter artifact builds from the reusable presenter crates in that pinned reims tree.
 - Patch and tool metadata lives in leading `VMM_*` headers (`VMM_PAGE`, `VMM_FLAG`, `VMM_NAME`, `VMM_DESC`, optional `VMM_SECTION`, `VMM_DEPS`, `VMM_TICK`, `VMM_SUDO`, `VMM_POST`, `VMM_SOURCE`, `VMM_MODULES`, `VMM_INSTALL`, `VMM_VAR`, `VMM_PHASE`, `VMM_ARGS`). Adding a file updates the menu and CLI without editing the orchestrator.
 - `NNNN-name` files are read in `LC_ALL=C` order; that is also application order. Patch/tool stamps hash content, not flag names.
 - `tests/verify-patches.py archive/build/downloads/qemu-11.2.0.tar.xz` replays the QEMU patch stack against a pristine tarball and reports conflicts.
@@ -324,6 +324,7 @@ VMM is free software under the [GNU GPL v2 or later](LICENSE). Third-party compo
 - **[QEMU](https://www.qemu.org/)** — GPL-2.0-or-later. Emulator and OVMF/edk2 source snapshot.
 - **[virt-manager](https://virt-manager.org/)** — GPL-2.0-or-later. Base of the patched fork.
 - **[qemus/qemu-vmvga](https://github.com/qemus/qemu-vmvga)** — VMware SVGA 3D overlay and vmport extensions.
+- **[808x/QEMU-HIDKit](https://github.com/808x/QEMU-HIDKit)** — precision/Apple USB trackpad and macOS keyboard remapping profiles for QEMU.
 - **[doitsujin/dxvk](https://github.com/doitsujin/dxvk)** — zlib/libpng license. dxvk-native libraries for the vmvga D3D path.
 - **[virgl/virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer)** — MIT. Venus/virgl support for the CachyOS GL console.
 - **[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)** — Reims virtual GPU, option ROM sources and the reusable Vulkan presenter crates used by the common `vmm-gtk` library.
