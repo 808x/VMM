@@ -1,0 +1,4 @@
+# VMM_OUT: share/vendor/libqemu-gtk.tar.gz
+# VMM_CACHE: hash
+# VMM_CMD: artifact_build_qemu_gtk
+# VMM_RUN: do_qemu_gtk_vendored

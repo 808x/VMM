@@ -568,7 +568,7 @@ index 0000000..d3373a8
 +        let screen = Arc::clone(self);
 +        // 8 MiB, as SDL's render thread: making the Vulkan device needs the stack.
 +        let spawned = std::thread::Builder::new()
-+            .name("reims-vgpu.gtk-present".to_owned())
++            .name("reims-vgpu.gtk-scanout".to_owned())
 +            .stack_size(8 << 20)
 +            .spawn(move || {
 +                let frame = Arc::clone(&screen.frame);

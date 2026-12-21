@@ -12,7 +12,7 @@ tree (for the locked upstream, where the replay should reproduce the build
 tree exactly).
 
 VMM_SOURCE checkouts are read from $VMM_<NAME>_SRC (for example
-VMM_HIDKIT_SRC) or $VMM_SRC_DIR/<name>, then src/<name> and archive/src/<name>.
+VMM_HIDKIT_SRC or VMM_GTKKIT_SRC) or $VMM_SRC_DIR/<name>, then src/<name> and archive/src/<name>.
 """
 
 import argparse
@@ -26,7 +26,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATCH_DIR = os.path.join(ROOT, 'patches', 'qemu')
-IGNORED = ('__pycache__', '.git', '.vmm-patched', 'scratch')
+IGNORED = ('__pycache__', '.git', '.vmm-patched', '.qemu-gtkkit', 'scratch')
 
 
 def read(path):

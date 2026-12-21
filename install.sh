@@ -1760,7 +1760,7 @@ build_component() {
             VMM_TARGET="$target" VMM_JOBS="$jobs" \
             VMM_DXVK_TARBALL="${VMM_DXVK_TARBALL:-}" \
             VMM_REIMS_TARBALL="${VMM_REIMS_TARBALL:-}" \
-            VMM_GTK_PRESENT_TARBALL="${VMM_GTK_PRESENT_TARBALL:-}" \
+            VMM_QEMU_GTK_TARBALL="${VMM_QEMU_GTK_TARBALL:-}" \
             VMM_EDK2_SRC="${edk2_src:-}" \
             "$DIR/tools/build.sh" build "$eng" --patch="$groups" >"$log" 2>&1
         rc=$?

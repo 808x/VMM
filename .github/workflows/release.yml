@@ -51,7 +51,7 @@ jobs:
           py312=$(/usr/local/lib/vmm-meson/bin/uv python find 3.12)
           ln -sf "$py312" /usr/local/bin/python3.12
           /usr/local/bin/python3.12 --version
-          # Reims/vmm-gtk pin rust-toolchain.toml to this nightly, with -Zthreads.
+          # Reims pins rust-toolchain.toml to this nightly, with -Zthreads.
           export CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
             sh -s -- -y --no-modify-path --profile minimal --default-toolchain nightly-2026-11-03
@@ -63,7 +63,7 @@ jobs:
           ./install.sh \
             --target=/path/to/VMM \
             --qemu:bin=compile \
-            --qemu:patch=reims,vmvga,gtk-egl,spice-gl,gtk-present,reims-gtk,virgl-gtk,vmvga-gtk,usb-trackpad,usb-kbdremap \
+            --qemu:patch=reims,vmvga,gtk-egl,spice-gl,gtk-scanout,reims-gtk,virgl-gtk,vmvga-gtk,usb-trackpad,usb-kbdremap \
             --virtmgr:bin=compile \
             --virtmgr:patch=menu-pciplug,menu-usbplug,menu-macos,gtk-embed,adaptive-paths \
             --ovmf:bin=compile \
@@ -107,7 +107,7 @@ jobs:
             }
           done
           test -x "$P/bin/vmm-relocate"
-          test -f "$P/lib/libvmm_gtk.so"
+          test -f "$P/lib/libqemu_gtk.so"
           "$P/bin/vmm-qemu" -version
           "$P/bin/vmm-qemu" -device reims-graphics-pci,help >/dev/null
           "$P/bin/vmm-qemu" -device usb-trackpad,help | grep -q 'evdev'
@@ -220,7 +220,7 @@ jobs:
 
             - QEMU 11.2.0 with the full VMM patch set: VMware SVGA 3D + DXVK, virtio-gpu/Venus, Reims virtual GPU, the GTK Vulkan presenter, USB Precision/Apple trackpad support and macOS keyboard remapping
             - Patched virt-manager 5.1.0 with embedded console, PCI/USB hotplug menus and macOS keys
-            - OVMF firmware, virglrenderer, DXVK native, Reims and vmm-gtk runtime libraries
+            - OVMF firmware, virglrenderer, DXVK native, Reims and qemu-gtk runtime libraries
             - Built on Debian 12 (bookworm), glibc 2.36
 
             ### Requirements

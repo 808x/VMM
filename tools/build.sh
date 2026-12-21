@@ -768,35 +768,36 @@ stage_reims() {
 }
 
 # Generic GTK/Vulkan presenter library used by the common direct-scanout
-# patches. It reuses the upstream presenter crates from the pinned source
-# below, but is built and packaged as its own vmm-gtk artifact and API.
-do_vmm_gtk_vendored() {
-    local lock out url patches want g
-    local -a rflags=()
+# patches. It reuses the upstream presenter crates from the pinned Reims tree
+# but is built and packaged as its own qemu-gtk artifact and API.
+do_qemu_gtk_vendored() {
+    local lock out reims_lock gtk want
     : "${VMM_SRC:?VMM_SRC is not set}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
-    lock="${VMM_REIMS_LOCK:-$(conf_get reims lock)}"
-    [ -n "$lock" ] || die "reims lock missing (use --update)"
-    patches="${VMM_GTK_PRESENT_PATCHES:-gtk-present}"
-    out="${VMM_GTK_PRESENT_TARBALL:-$(artifact_out vmm-gtk)}"
-    url="${VMM_REIMS_URL:-$(conf_get reims url)}"
-    [ -n "$url" ] || die "no reims URL (set VMM_REIMS_URL or edit upstreams.conf)"
-    while IFS= read -r g; do
-        [ -n "$g" ] && rflags+=("$g")
-    done < <(patch_resolve vmm-gtk "$patches")
-    want=$(patchset_hash vmm-gtk "${rflags[@]}")
-
-    if [ -n "${VMM_GTK_PRESENT_TARBALL:-}" ]; then
-        [ -f "$VMM_GTK_PRESENT_TARBALL" ] ||
-            die "no such tarball: $VMM_GTK_PRESENT_TARBALL"
-        printf '%s\n' "$VMM_GTK_PRESENT_TARBALL"
+    lock=$(conf_get gtkkit lock)
+    reims_lock=$(conf_get reims lock)
+    [ -n "$lock" ] || die "gtkkit lock missing (use --update)"
+    [ -n "$reims_lock" ] || die "reims lock missing (use --update)"
+    out="${VMM_QEMU_GTK_TARBALL:-$(artifact_out qemu-gtk)}"
+    if [ -n "${VMM_QEMU_GTK_TARBALL:-}" ]; then
+        [ -f "$VMM_QEMU_GTK_TARBALL" ] ||
+            die "no such tarball: $VMM_QEMU_GTK_TARBALL"
+        printf '%s\n' "$VMM_QEMU_GTK_TARBALL"
         return 0
     fi
-    vendor_artifact vmm-gtk "$out" "$want"
+    gtk=$(source_checkout gtkkit) || die "gtkkit checkout failed"
+    want=$({
+        printf 'gtkkit %s\n' "$lock"
+        printf 'reims %s\n' "$reims_lock"
+        ( cd "$gtk/patches/qemu-gtk" &&
+          find . -type f -print0 | LC_ALL=C sort -z |
+              xargs -0 -r md5sum )
+    } | LC_ALL=C sort | md5sum | cut -d' ' -f1)
+    vendor_artifact qemu-gtk "$out" "$want"
 }
 
-artifact_build_vmm_gtk() {
-    local src lock build_dir out url patches stage pc
+artifact_build_qemu_gtk() {
+    local src lock build_dir out url stage pc gtk
     : "${VMM_SRC:?VMM_SRC is not set}"
     src="${VMM_REIMS_SRC:-$VMM_SRC/reims}"
     lock="${VMM_REIMS_LOCK:-$(conf_get reims lock)}"
@@ -805,7 +806,7 @@ artifact_build_vmm_gtk() {
     out="${VMM_ARTIFACT_OUT:?VMM_ARTIFACT_OUT is not set}"
     url="${VMM_REIMS_URL:-$(conf_get reims url)}"
     [ -n "$url" ] || die "no reims URL (set VMM_REIMS_URL or edit upstreams.conf)"
-    patches="${VMM_GTK_PRESENT_PATCHES:-gtk-present}"
+    gtk=$(source_checkout gtkkit) || die "gtkkit checkout failed"
     if [ ! -d "$src/.git" ]; then
         [ "${VMM_OFFLINE:-0}" = 1 ] &&
             die "presenter source missing at $src (offline)"
@@ -817,53 +818,53 @@ artifact_build_vmm_gtk() {
     ( cd "$src" && git checkout --quiet --force "$lock" ) ||
         die "reims checkout $lock failed"
     rm -f "$src/.vmm-patched"
-    patch_apply vmm-gtk "$src" "$patches"
+    "$gtk/apply-presenter.sh" "$src" || die "qemu-gtk presenter patch failed"
 
-    note "build vmm-gtk Rust presenter library $lock"
+    note "build qemu-gtk Rust presenter library $lock"
     ( cd "$src" && CARGO_PROFILE_RELEASE_DEBUG=false \
-        cargo build --release --locked -p vmm-gtk ) ||
-        die "vmm-gtk build failed"
-    stage="$build_dir/vmm-gtk-out"
+        cargo build --release --locked -p qemu-gtk ) ||
+        die "qemu-gtk build failed"
+    stage="$build_dir/qemu-gtk-out"
     rm -rf "$stage"
     mkdir -p "$stage/lib/pkgconfig" "$stage/include"
-    cp -a "$src/target/release/libvmm_gtk.so" "$stage/lib/" ||
-        die "vmm-gtk library missing"
+    cp -a "$src/target/release/libqemu_gtk.so" "$stage/lib/" ||
+        die "qemu-gtk library missing"
     if command -v patchelf >/dev/null 2>&1; then
-        patchelf --set-soname libvmm_gtk.so "$stage/lib/libvmm_gtk.so" ||
-            die "cannot set vmm-gtk soname"
+        patchelf --set-soname libqemu_gtk.so "$stage/lib/libqemu_gtk.so" ||
+            die "cannot set qemu-gtk soname"
     fi
-    cp -a "$src/crates/vmm-gtk/include/vmm_gtk.h" "$stage/include/" ||
-        die "vmm_gtk.h missing"
-    pc="$stage/lib/pkgconfig/vmm-gtk.pc"
+    cp -a "$src/crates/qemu-gtk/include/qemu_gtk.h" "$stage/include/" ||
+        die "qemu_gtk.h missing"
+    pc="$stage/lib/pkgconfig/qemu-gtk.pc"
     cat > "$pc" <<'EOF'
-# Written for the VMM GTK presenter.
+# Written for the QEMU GTK presenter.
 prefix=${pcfiledir}/../..
 libdir=${prefix}/lib
 includedir=${prefix}/include
 
-Name: vmm-gtk
+Name: qemu-gtk
 Description: Generic Vulkan GTK dma-buf presenter for QEMU scanouts
 Version: 0.1.0
-Libs: -L${libdir} -lvmm_gtk
+Libs: -L${libdir} -lqemu_gtk
 Cflags: -I${includedir}
 EOF
     mkdir -p "$(dirname "$out")"
-    tar czf "$out" -C "$stage" . || die "vmm-gtk package missing"
+    tar czf "$out" -C "$stage" . || die "qemu-gtk package missing"
     rm -rf "$stage"
 }
 
-stage_vmm_gtk() {
+stage_qemu_gtk() {
     local vendor stage
-    vendor=$(artifact_out vmm-gtk)
-    [ -f "$vendor" ] || die "vmm-gtk vendor tarball missing: $vendor"
-    stage="$VMM_BUILD/vmm-gtk"
+    vendor=$(artifact_out qemu-gtk)
+    [ -f "$vendor" ] || die "qemu-gtk vendor tarball missing: $vendor"
+    stage="$VMM_BUILD/qemu-gtk"
     rm -rf "$stage"
     mkdir -p "$stage"
     vmm_extract_tar "$vendor" "$stage" 0
     export PKG_CONFIG_PATH="$stage/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
     export LDFLAGS="-L$stage/lib ${LDFLAGS:-}"
     export CPPFLAGS="-I$stage/include ${CPPFLAGS:-}"
-    note "vmm-gtk presenter lib staged at $stage"
+    note "qemu-gtk presenter lib staged at $stage"
 }
 
 stage_dxvk() {
@@ -936,7 +937,7 @@ artifact_build_embed_shim() {
 }
 
 do_qemu() {
-    local patches="${1:-}" qsrc reims=0 gtk_present=0
+    local patches="${1:-}" qsrc reims=0 gtk_scanout=0
     : "${VMM_TARGET:?VMM_TARGET is not set}"
     : "${VMM_SRC:?VMM_SRC is not set}"
     : "${VMM_BUILD:?VMM_BUILD is not set}"
@@ -951,7 +952,7 @@ do_qemu() {
     for flag in "${resolved[@]}"; do
         case "$flag" in
             reims) reims=1 ;;
-            gtk-present) gtk_present=1 ;;
+            gtk-scanout) gtk_scanout=1 ;;
             gtk-egl|spice-gl|reims-gtk|vmvga)
                 need_dxvk=1 ;;
         esac
@@ -962,7 +963,7 @@ do_qemu() {
     local jobs="${VMM_JOBS:-$(nproc 2>/dev/null || echo 4)}"
     local vtarget="$VMM_BUILD/virgl-target"
     local reims_stage="$VMM_BUILD/reims"
-    local gtk_stage="$VMM_BUILD/vmm-gtk"
+    local gtk_stage="$VMM_BUILD/qemu-gtk"
     local stage="$VMM_BUILD/dxvk"
     local qbuild="$VMM_BUILD/qemu-build"
     local qreal
@@ -988,9 +989,9 @@ do_qemu() {
         do_reims_vendored >/dev/null
         stage_reims
     fi
-    if [ "$gtk_present" = 1 ]; then
-        do_vmm_gtk_vendored >/dev/null
-        stage_vmm_gtk
+    if [ "$gtk_scanout" = 1 ]; then
+        do_qemu_gtk_vendored >/dev/null
+        stage_qemu_gtk
     fi
     patch_apply qemu "$qsrc" "$patches"
 
@@ -1005,8 +1006,8 @@ do_qemu() {
     if [ "$reims" = 1 ]; then
         qemu_conf_flags="$qemu_conf_flags -Dreims_vgpu=enabled"
     fi
-    if [ "$gtk_present" = 1 ]; then
-        qemu_conf_flags="$qemu_conf_flags -Dvmm_gtk=enabled"
+    if [ "$gtk_scanout" = 1 ]; then
+        qemu_conf_flags="$qemu_conf_flags -Dqemu_gtk=enabled"
     fi
     local qemu_flags="$qemu_install_flags $qemu_conf_flags"
     if [ -f "$qbuild/build.ninja" ] &&
@@ -1049,12 +1050,12 @@ do_qemu() {
         cp -a "$reims_stage"/bin/reims-vgpu-compile "$VMM_TARGET/bin/"
         cp -a "$(artifact_rom reims)" "$VMM_TARGET/share/firmware/"
     fi
-    if [ "$gtk_present" = 1 ]; then
-        note "vmm-gtk runtime libs"
+    if [ "$gtk_scanout" = 1 ]; then
+        note "qemu-gtk runtime libs"
         mkdir -p "$VMM_TARGET/lib" "$VMM_TARGET/lib/pkgconfig" "$VMM_TARGET/include"
-        cp -a "$gtk_stage"/lib/libvmm_gtk.so "$VMM_TARGET/lib/"
-        cp -a "$gtk_stage"/lib/pkgconfig/vmm-gtk.pc "$VMM_TARGET/lib/pkgconfig/"
-        cp -a "$gtk_stage"/include/vmm_gtk.h "$VMM_TARGET/include/"
+        cp -a "$gtk_stage"/lib/libqemu_gtk.so "$VMM_TARGET/lib/"
+        cp -a "$gtk_stage"/lib/pkgconfig/qemu-gtk.pc "$VMM_TARGET/lib/pkgconfig/"
+        cp -a "$gtk_stage"/include/qemu_gtk.h "$VMM_TARGET/include/"
     fi
 
     note "runtime libs"
@@ -1272,7 +1273,7 @@ case "${1:-}" in
         ;;
     dxvk) do_dxvk ;;
     reims-vendored) do_reims_vendored ;;
-    vmm-gtk-vendored) do_vmm_gtk_vendored ;;
+    qemu-gtk-vendored) do_qemu_gtk_vendored ;;
     artifact) artifact_run "${2:-}" ;;
     ""|-h|--help) build_usage ;;
     *) die "unknown command: $1" ;;

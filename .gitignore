@@ -13,5 +13,5 @@ __pycache__/
 /state/
 
 /share/vendor/libreims-vgpu*.tar.gz
-/share/vendor/libvmm-gtk*
+/share/vendor/libqemu-gtk*
 /share/vendor/dxvk-native-*.tar.gz

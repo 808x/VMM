@@ -1,6 +1,5 @@
 <p align="center"><img src="assets/logo.svg" width="140" alt="VMM logo"></p>
 <h1 align="center">VMM</h1>
-<p align="center">A portable Virtual Machine Manager for Linux: pinned QEMU, virt-manager and OVMF with hand-curated patches rigorously tested for maximum production stability, plus practical improvements for menus, 3D acceleration, trackpad gestures and a cleaner desktop console.</p>
 
 ## What is VMM?
 
@@ -80,7 +79,7 @@ The launcher refreshes all generated path data for its current location on
 every run, so the directory can be renamed or moved freely. On an AppArmor
 host it also prompts once for the libvirt policy rule; PCI passthrough users
 can run `sudo bin/vmm-host-tools` once for the VFIO helper. The archive
-includes the compiled QEMU, virglrenderer, DXVK, Reims, vmm-gtk,
+includes the compiled QEMU, virglrenderer, DXVK, Reims, qemu-gtk,
 virt-manager and OVMF, but not the source tree or VM disk images. Runtime
 desktop packages and a Vulkan ICD still come from your distro.
 
@@ -141,7 +140,7 @@ Patch flags are the names shown by `./install.sh --list-patches`. Dependencies a
 - The Reims virtual GPU (`reims` / `reims-gtk`) additionally requires Linux **7.2 or later** on the host. On older kernels only the Reims device is rejected; the other display paths still work.
 - Runtime: Python 3 with PyGObject/Cairo, libvirt, libxml2 and requests, GTK 3, GTK-VNC, GtkSourceView 4, VTE, libosinfo, spice-gtk, X11 or XWayland, and a Vulkan ICD.
 - Building: meson, cmake, ninja, a C/C++ compiler, pkg-config, Python 3.12+ (QEMU 11.2), and the GTK/SPICE/virgl/X11 development headers. The GitHub release build uses Debian 12 (glibc 2.36) as its compatibility floor.
-- The optional `reims` patch and the common `vmm-gtk` GTK presenter library (used by `gtk-present`, `virgl-gtk`, `vmvga-gtk` and `reims-gtk`) build Rust components from source. They need `cargo`/Rust and network access on the first build; set `VMM_REIMS_TARBALL` or `VMM_GTK_PRESENT_TARBALL` to use a prebuilt tarball instead. The common presenter is pulled in automatically with any of those direct-scanout patches.
+- The optional `reims` patch and the common `qemu-gtk` GTK presenter library (used by `gtk-scanout`, `virgl-gtk`, `vmvga-gtk` and `reims-gtk`) build Rust components from source. They need `cargo`/Rust and network access on the first build; set `VMM_REIMS_TARBALL` or `VMM_QEMU_GTK_TARBALL` to use a prebuilt tarball instead. The common presenter is pulled in automatically with any of those direct-scanout patches.
 - Compiling OVMF fetches the pinned edk2 snapshot and its build submodules when the QEMU archive does not include them; the bundled prebuilt OVMF option avoids that download.
 
 On Debian and Fedora families, `--tool=deps` (or `deps` on the HOST page) installs the distro packages. Without it, the installer reports what is missing.
@@ -216,11 +215,11 @@ sudo dnf install python3 python3-gobject python3-cairo python3-libvirt \
 | --- | --- | --- |
 | `gtk-egl` | yes | Keep GTK/EGL consoles alive: clear stuck GL-block state, skip swaps for hidden windows, re-blit on focus, and allow a refresh-rate override. |
 | `spice-gl` | yes | Keep SPICE channels (agent, USB, clipboard) usable alongside a GL console. |
-| `gtk-present` | no | Generic GTK Vulkan presenter plumbing for direct scanouts, including geometry tracking for input. Pulled in automatically by `virgl-gtk`, `vmvga-gtk` and `reims-gtk`. |
+| `gtk-scanout` | no | Generic GTK Vulkan presenter plumbing for direct scanouts, including geometry tracking for input. Pulled in automatically by `virgl-gtk`, `vmvga-gtk` and `reims-gtk`. |
 | `usb-trackpad` | yes | Pull the QEMU-HIDKit overlay: Precision Touchpad (PTP) or Apple trackpad with multi-touch, evdev input and a visible guest cursor. Works independently of the GPU presentation patches. |
 | `usb-kbdremap` | no | Pull QEMU-HIDKit's keyboard remap profiles for `usb-kbd`; the macOS profile swaps Ctrl/Cmd and fixes PrintScreen/Delete. |
 
-Presentation dependencies are explicit and layered: `reims-gtk`, `virgl-gtk` and `vmvga-gtk` declare what they need instead of relying on patch-order context, and `usb-trackpad` needs none of them. The common presenter backend is built as a separate `vmm-gtk` library artifact from the reusable Vulkan presenter crates. Both HID flags pull the same pinned QEMU-HIDKit source; `usb-trackpad` and `usb-kbdremap` remain independently selectable.
+Presentation dependencies are explicit and layered: `reims-gtk`, `virgl-gtk` and `vmvga-gtk` declare what they need instead of relying on patch-order context, and `usb-trackpad` needs none of them. The common presenter backend is built as a separate `qemu-gtk` library artifact from the reusable Vulkan presenter crates via QEMU-GTKKit. The GTK flags pull the same pinned QEMU-GTKKit source; the HID flags pull the same pinned QEMU-HIDKit source, and every flag remains independently selectable.
 
 </details>
 
@@ -274,7 +273,6 @@ tools/upstreams.conf    pinned upstream URLs and locks
 tools/host, tools/after host setup and post-install tools
 tests/                  patch-stack verifier
 patches/<engine>/       patches plus patch-owned modules; metadata in headers
-patches/vmm-gtk/        generic GTK presenter crate source and source patch
 share/artifacts/        artifact recipes
 share/bin/              vmm-qemu, vmm-define, vmm-host-tools, vmm-relocate, vmm-vfio-ctl
 share/examples/         profile.conf.in and the three domain templates
@@ -293,17 +291,17 @@ target/
   bin/vmm-qemu              libvirt emulator wrapper
   bin/vmm-define            template renderer and two-way sync
   bin/qemu-system-x86_64    QEMU 11.2.0 + patches
-  lib/                      virglrenderer, dxvk-native and the common vmm-gtk presenter
+  lib/                      virglrenderer, dxvk-native and the common qemu-gtk presenter
   libexec/                  virgl_render_server, qemu-embed-shim.so
   share/firmware/OVMF/      OVMF CODE/VARS
   share/examples/           rendered domain XML
   state/ run/               UUID state and runtime files
 ```
 
-- Upstream locks (QEMU 11.2.0, virt-manager v5.1.0, vmvga `d5bb723f…`, hidkit `6bdacce…`, virglrenderer `18dbf187…`, dxvk-native v3.2.1, reims `3731afd9…`) live in `tools/upstreams.conf`; the generic `vmm-gtk` presenter artifact builds from the reusable presenter crates in that pinned reims tree.
+- Upstream locks (QEMU 11.2.0, virt-manager v5.1.0, vmvga `d5bb723f…`, hidkit `34542ee…`, gtkkit `20b7ef2…`, virglrenderer `18dbf187…`, dxvk-native v3.2.1, reims `3731afd9…`) live in `tools/upstreams.conf`; the generic `qemu-gtk` presenter artifact builds from QEMU-GTKKit's presenter overlay plus the reusable presenter crates in that pinned reims tree.
 - Patch and tool metadata lives in leading `VMM_*` headers (`VMM_PAGE`, `VMM_FLAG`, `VMM_NAME`, `VMM_DESC`, optional `VMM_SECTION`, `VMM_DEPS`, `VMM_TICK`, `VMM_SUDO`, `VMM_POST`, `VMM_SOURCE`, `VMM_MODULES`, `VMM_INSTALL`, `VMM_VAR`, `VMM_PHASE`, `VMM_ARGS`). Adding a file updates the menu and CLI without editing the orchestrator.
 - `NNNN-name` files are read in `LC_ALL=C` order; that is also application order. Patch/tool stamps hash content, not flag names.
-- `tests/0001-verify-patches.py archive/build/downloads/qemu-11.2.0.tar.xz` replays the QEMU patch stack against a pristine tarball and reports conflicts. It reads `VMM_SOURCE` checkouts from `src/<name>` (override with `VMM_<NAME>_SRC`, e.g. `VMM_HIDKIT_SRC`). The trackpad capture/analyze/replay harness lives in [QEMU-HIDKit](https://github.com/808x/QEMU-HIDKit) under numbered `tests/` scripts (`0001-record-touchpad.py`, `0002-analyze-touchpad.py`, `0003-replay-touchpad.c`, `0004-replay-guest.py`).
+- `tests/0001-verify-patches.py archive/build/downloads/qemu-11.2.0.tar.xz` replays the QEMU patch stack against a pristine tarball and reports conflicts. It reads `VMM_SOURCE` checkouts from `src/<name>` (override with `VMM_<NAME>_SRC`, e.g. `VMM_HIDKIT_SRC` or `VMM_GTKKIT_SRC`). The trackpad capture/analyze/replay harness lives in [QEMU-HIDKit](https://github.com/808x/QEMU-HIDKit) under numbered `tests/` scripts (`0001-record-touchpad.py`, `0002-analyze-touchpad.py`, `0003-replay-touchpad.c`, `0004-replay-guest.py`).
 
 </details>
 
@@ -325,9 +323,10 @@ VMM is free software under the [GNU GPL v2 or later](LICENSE). Third-party compo
 - **[virt-manager](https://virt-manager.org/)** — GPL-2.0-or-later. Base of the patched fork.
 - **[qemus/qemu-vmvga](https://github.com/qemus/qemu-vmvga)** — VMware SVGA 3D overlay and vmport extensions.
 - **[808x/QEMU-HIDKit](https://github.com/808x/QEMU-HIDKit)** — precision/Apple USB trackpad and macOS keyboard remapping profiles for QEMU.
+- **[808x/QEMU-GTKKit](https://github.com/808x/QEMU-GTKKit)** — GTK scanout and Vulkan presenter overlay for QEMU.
 - **[doitsujin/dxvk](https://github.com/doitsujin/dxvk)** — zlib/libpng license. dxvk-native libraries for the vmvga D3D path.
 - **[virgl/virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer)** — MIT. Venus/virgl support for the CachyOS GL console.
-- **[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)** — Reims virtual GPU, option ROM sources and the reusable Vulkan presenter crates used by the common `vmm-gtk` library.
+- **[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)** — Reims virtual GPU, option ROM sources and the reusable Vulkan presenter crates used by the common `qemu-gtk` library.
 - **EDK II / OVMF** — BSD-2-Clause-Patent. Firmware images and silent-boot patches.
 
 The Windows screenshot also shows [808x/portable-apps](https://github.com/808x/portable-apps), a separate project for self-contained app packages and sandbox integration.
