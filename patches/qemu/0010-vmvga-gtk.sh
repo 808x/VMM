@@ -1,8 +1,8 @@
 #!/bin/bash
 # VMM_PAGE: qemu
 # VMM_FLAG: vmvga-gtk
-# VMM_NAME: vmvga resolution + DXVK scanout integration
-# VMM_DESC: Host-driven guest resolution plus host-side DXVK scanout readback and damage tracking for Windows vmvga guests
+# VMM_NAME: Windows host resolution + DXVK display
+# VMM_DESC: (Optional) Adds host-driven Windows resolution and DXVK scanout with damage tracking; needs Rust/cargo and turns on gtk-scanout automatically
 # VMM_SECTION: Windows
 # VMM_TICK: no
 # VMM_DEPS: vmvga,gtk-scanout

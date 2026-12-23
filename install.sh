@@ -1,5 +1,6 @@
 #!/bin/bash
-# No -e: actions are checked explicitly with || die.
+printf '\033]0;%s\007' "VMM Builder"
+
 set -u
 SELF="${BASH_SOURCE[0]}"
 SELF_DIR="$(cd "$(dirname "$SELF")" && pwd)"
@@ -704,7 +705,7 @@ menu_pages=6
 menu_mode=normal          # normal | link | sudo
 menu_raw=0
 menu_stty=""
-MENU_COLS=100
+MENU_COLS=111
 MENU_SECTION_ORDER=(macOS Windows Linux Common)
 MENU_KEY=""
 MENU_LETTERS="ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -726,8 +727,8 @@ MENU_PAGE_WARN=""
 menu_calc_width() {
     local c="${COLUMNS:-}"
     [ -n "$c" ] || c=$(tput cols 2>/dev/null || true)
-    case "$c" in ''|*[!0-9]*) c=100 ;; esac
-    [ "$c" -gt 100 ] && c=100
+    case "$c" in ''|*[!0-9]*) c=111 ;; esac
+    [ "$c" -gt 111 ] && c=111
     [ "$c" -lt 60 ] && c=60
     MENU_COLS=$c
 }
@@ -850,7 +851,7 @@ menu_folded() {
 menu_note() {
     local sel="${1:-0}" colour width=$((MENU_COLS - 9))
     if [ "$sel" = 1 ]; then colour="$c_success"; else colour="$c_muted"; fi
-    [ "$width" -gt 64 ] && width=64
+    [ "$width" -gt 81 ] && width=81
     menu_folded '         ' '         ' "$width" "$colour" "$2"
 }
 
@@ -871,9 +872,9 @@ DEP_MISSING_RUNTIME=0
 DEPS_SCANNED=0
 deps_scan() {
     [ "$DEPS_SCANNED" = 1 ] && return 0
-    local target count
-    while IFS='|' read -r target count; do
-        case "$target" in
+    local kind count
+    while IFS='|' read -r kind count; do
+        case "$kind" in
             qemu)         DEP_MISSING_QEMU=$count ;;
             virt-manager) DEP_MISSING_VM=$count ;;
             ovmf)         DEP_MISSING_OVMF=$count ;;
@@ -890,14 +891,14 @@ menu_build_blocked() {
 }
 
 menu_patch_needs() {
-    local engine="$1" flag="$2" target="$3" d
-    [ "$flag" = "$target" ] && return 0
+    local engine="$1" flag="$2" want="$3" d
+    [ "$flag" = "$want" ] && return 0
     for d in $(printf '%s' "$(unit_field "$engine" "$flag" deps)" | tr ',' ' '); do
         [ -n "$d" ] || continue
         case "$d" in
             *:*) [ "${d%%:*}" = "$engine" ] || continue; d=${d#*:} ;;
         esac
-        menu_patch_needs "$engine" "$d" "$target" && return 0
+        menu_patch_needs "$engine" "$d" "$want" && return 0
     done
     return 1
 }
@@ -1228,7 +1229,7 @@ menu_render() {
             4)
                 nbuild=$(menu_deps_missing)
                 [ "$nbuild" -gt 0 ] &&
-                    MENU_PAGE_WARN="  [X]  ERROR: $nbuild missing build dependencies, install or remove compilation items" ;;
+                    MENU_PAGE_WARN="  [X]  ERROR: $nbuild missing build dependencies, install them or remove items that require them" ;;
             5|6) ;;
             *) nrun=0 ;;
         esac
@@ -1379,6 +1380,30 @@ menu_prompt_path() {
     return 0
 }
 
+menu_prompt_sudo() {
+    local pw prompt
+    printf '\n %s[Enter]%s Confirm password\n' "$c_bold$c_info" "$c_reset"
+    printf -v prompt ' \001%s%s\002Password:\001%s\002 ' \
+        "$c_bold" "$c_info" "$c_reset"
+    menu_text_active=1
+    menu_term cooked
+    if ! IFS= read -r -s -p "$prompt" pw; then
+        menu_term raw
+        menu_text_active=0
+        printf '\n'
+        return 1
+    fi
+    printf '\n'
+    menu_term raw
+    menu_text_active=0
+    if printf '%s\n' "$pw" | sudo -S -p '' -v 2>/dev/null; then
+        pw=""
+        return 0
+    fi
+    pw=""
+    return 1
+}
+
 menu_edit_build_path() {
     local eng="$1" idx=1 tag old
     menu_warn=""
@@ -1411,11 +1436,32 @@ tool_set() {
     [ -n "$v" ] && printf -v "$v" '%s' "$on"
 }
 
+menu_next_page() {
+    local next
+    if [ "$menu_mode" = link ] && [ "$menu_blocked" = 1 ]; then
+        return 0
+    fi
+    if [ "$menu_page" = 6 ]; then
+        MENU_DONE=1
+        return 0
+    fi
+    next=$((menu_page + 1))
+    if [ "$next" -gt 4 ] && menu_build_blocked; then
+        return 0
+    fi
+    menu_page=$next
+    menu_page_mode
+}
+
 menu_handle() {
     local k="$1" lk pending entry page flag kind eng
     lk=${k,,}
 
     if [ "$menu_mode" = link ]; then
+        if [ "$k" = $'\n' ] || [ "$k" = $'\r' ]; then
+            menu_next_page
+            return
+        fi
         eng=$(menu_page_info engine)
         case "$lk" in
             a) [ -n "$eng" ] && menu_cycle_build "$eng" ;;
@@ -1436,23 +1482,20 @@ menu_handle() {
             [ "$lk" = "$pending" ] && return
             return
         }
-        printf '\n'
-        menu_text_active=1; menu_term cooked
-        if sudo -v; then
+        if menu_prompt_sudo; then
             u_set "$menu_sudo_page" "$menu_sudo_pending" 1
             tool_set "$menu_sudo_pending" 1
             menu_sudo_pending=""; menu_sudo_page=""; menu_mode=normal
             menu_warn=""; menu_error=""
         else
-            menu_error="  [X]  SUDO ACCESS DENIED: Cannot proceed; fix access or select another option"
+            menu_error="  [X]  ERROR: Cannot proceed, grant SUDO access or select another option"
             menu_mode=sudo
         fi
-        menu_term raw; menu_text_active=0
         return
     fi
 
     if [ "$k" = $'\n' ] || [ "$k" = $'\r' ]; then
-        [ "$menu_page" = 6 ] && MENU_DONE=1
+        menu_next_page
         return
     fi
     case "$lk" in

@@ -1,10 +1,10 @@
 #!/bin/bash
 # VMM_PAGE: after
 # VMM_FLAG: clean-deps
-# VMM_NAME: Remove build dependencies
+# VMM_NAME: Remove build-only packages (optional)
 # VMM_VAR: clean_deps
 # VMM_PHASE: final
-# VMM_DESC: Runtime dependencies are always kept; only build-only packages are removed.
+# VMM_DESC: (Optional) Removes build-only packages after install with sudo. Runtime packages stay installed
 # VMM_SUDO: yes
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

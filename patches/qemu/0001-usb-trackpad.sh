@@ -1,8 +1,8 @@
 #!/bin/bash
 # VMM_PAGE: qemu
 # VMM_FLAG: usb-trackpad
-# VMM_NAME: USB trackpad (PTP/Apple)
-# VMM_DESC: Precision Touchpad (PTP) or Apple trackpad with multi-touch, evdev input, and a visible guest cursor
+# VMM_NAME: USB trackpad + gestures
+# VMM_DESC: (Recommended) Adds USB Precision/Apple trackpad from QEMU-HIDKit; supports multi-touch gestures, host touchpad input and visible guest cursor
 # VMM_SECTION: Common
 # VMM_TICK: yes
 # VMM_DEPS: -

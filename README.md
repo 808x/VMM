@@ -3,33 +3,25 @@
 
 ## What is VMM?
 
-VMM is a reproducible source-and-patch build of QEMU, virt-manager and OVMF with a hand-curated patch set rigorously tested for production stability. One installer assembles everything into a relocatable `target/` directory. It does not ship disks or operating-system images and it does not change system-wide libvirt domains — everything runs under your user session (`qemu:///session`).
+VMM is a reproducible source-and-patch build of QEMU, virt-manager and OVMF with hand-curated patches rigorously tested for maximum production stability. One installer produces a relocatable `target/` directory with Windows 11, CachyOS (Linux) and macOS templates under user-session libvirt (`qemu:///session`) — no disks or OS images included.
 
-Out of the box there are templates for **Windows 11**, **CachyOS (Linux)** and **macOS**, with sane virtual hardware and the VMM niceties already wired up. Edit the templates or profiles to match your own disks and preferences.
-
-## Screens
+## Features
 
 <table>
   <tr>
-    <td colspan="2"><img src="assets/screenshots/tui.png" width="100%" alt="Installer TUI on the HOST page"><br><b>Installer menu</b>: six pages for QEMU, OVMF, virt-manager, host tools, post-install and review. Runs in any terminal or a bare Linux TTY.</td>
+    <td colspan="2"><img src="assets/screenshots/demo_tui.svg" width="100%" alt="Animated VMM Builder TUI walkthrough: pages advance from QEMU through review, then build output floods in line by line with a blinking cursor"><br><b>Installer menu</b>: six-page TUI installer for QEMU, OVMF, virt-manager, host tools, post-install and review, with live dependency checks and a terminal build flood. Runs in any terminal or a bare Linux TTY.</td>
   </tr>
   <tr>
-    <td colspan="2"><img src="assets/screenshots/dynamic_profile.png" width="100%" alt="profile.conf with dynamic memory and vCPU formulas"><br><b>Dynamic profile</b>: memory, vCPU count and Venus hostmem can be computed from the host; blank fields sync back from the live domain.</td>
+    <td colspan="2"><img src="assets/screenshots/demo_macos.svg" width="100%" alt="Animated macOS demo: four-finger swipe gestures move from Safari to the Music desktop, then the Virtual Machine menu redirects the USB webcam and shows the camera privacy indicator"><br><b>macOS</b>: Reims virtual GPU and Apple trackpad gestures. Four-finger Space swipes move between Safari and the Music desktop, then the Virtual Machine menu's USB hotplug redirects the integrated webcam and lights the camera privacy indicator.</td>
   </tr>
   <tr>
-    <td colspan="2"><img src="assets/screenshots/menu_pcie.png" width="100%" alt="PCIe hotplug submenu"><br><b>PCIe hotplug</b>: a curated device picker that hides boot displays and mounted filesystems.</td>
+    <td colspan="2"><img src="assets/screenshots/demo_windows.svg" width="100%" alt="Animated Windows 11 demo: the Virtual Machine menu redirects the NVIDIA GPU, trackpad gestures open the app switcher and minimize, and Task Manager zooms into GPU performance"><br><b>Windows 11</b>: VMware SVGA 3D with DXVK, host-driven resolution and SPICE USB channels. The Virtual Machine menu hotplugs the NVIDIA GPU, trackpad gestures drive the app switcher and minimize, and Task Manager zooms into its GPU performance page.</td>
   </tr>
   <tr>
-    <td colspan="2"><img src="assets/screenshots/menu_usb.png" width="100%" alt="USB hotplug submenu"><br><b>USB hotplug</b>: live device cache for redirecting Bluetooth, webcams and other USB devices into a running guest.</td>
+    <td colspan="2"><img src="assets/screenshots/demo_cachyos.svg" width="100%" alt="Animated CachyOS demo: the Send Key menu switches to the VMM Builder TUI while top-bar CPU and RAM meters update"><br><b>CachyOS (Linux)</b>: virtio-vga-gl with Venus and direct GTK scanout. The Send Key menu switches to the VMM Builder TUI while the top-bar CPU and RAM meters update.</td>
   </tr>
   <tr>
-    <td colspan="2"><img src="assets/screenshots/vm_cachyos.png" width="100%" alt="CachyOS desktop"><br><b>CachyOS (Linux)</b> — virtio-vga-gl with Venus, dynamic host memory and an embedded GL console.</td>
-  </tr>
-  <tr>
-    <td colspan="2"><img src="assets/screenshots/vm_macos.png" width="100%" alt="macOS desktop with Mission Control Spaces bar"><br><b>macOS</b> — Reims virtual GPU and the Apple trackpad bridge; a trackpad gesture opens Mission Control, and the Send Key menu maps macOS shortcuts.</td>
-  </tr>
-  <tr>
-    <td colspan="2"><img src="assets/screenshots/vm_windows.png" width="100%" alt="Windows 11 desktop and Task Manager"><br><b>Windows 11</b> — VMware SVGA 3D with DXVK, host-driven resolution and SPICE channels kept for USB and the guest agent.</td>
+    <td colspan="2"><img src="assets/screenshots/dynamic_profile.webp" width="100%" alt="profile.conf with dynamic memory, vCPU and Venus hostmem formulas"><br><b>Dynamic profile</b>: host-derived memory, vCPU and Venus hostmem formulas in <code>profile.conf</code>; blank fields sync back from the live domain.</td>
   </tr>
 </table>
 
@@ -193,33 +185,33 @@ sudo dnf install python3 python3-gobject python3-cairo python3-libvirt \
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `reims` | no | Reims virtual GPU (PCI); requires the Reims library built from source (or `VMM_REIMS_TARBALL`) and Linux 7.2+ at runtime. |
-| `reims-gtk` | no | Draw Reims frames directly into QEMU's GTK widget without EGL readback. Depends on `reims`; the common GTK presenter plumbing is selected automatically. |
+| `reims` | no | Vulkan-backed PCI GPU for the macOS template. Requires Rust/cargo to build and Linux 7.2+ with `/dev/udmabuf` to run. |
+| `reims-gtk` | no | Draws Reims GPU frames directly in the GTK widget without EGL readback. Requires `reims`; turns on `gtk-scanout` automatically. |
 
 **Windows**
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `vmvga` | yes | Merge the qemu-vmvga overlay: VMware SVGA 3D with host-side DXVK rendering and the vmport extensions it needs. |
-| `vmvga-gtk` | no | Host-driven guest resolution plus DXVK scanout readback and damage tracking for Windows vmvga guests. Depends on `vmvga`; the common GTK presenter plumbing is selected automatically. |
+| `vmvga` | yes | VMware SVGA 3D with host-side DXVK; required by the Windows template. |
+| `vmvga-gtk` | no | Host-driven Windows resolution plus DXVK scanout readback and damage tracking. Requires Rust/cargo; turns on `gtk-scanout` automatically. |
 
 **Linux**
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `virgl-gtk` | no | Direct virtio-vga-gl / Venus blob scanout in the GTK window, skipping EGL readback. Uses the common GTK presenter (selected automatically). |
+| `virgl-gtk` | no | Presents virtio-vga-gl/Venus blob scanouts directly in the GTK window without EGL readback. Requires Rust/cargo; turns on `gtk-scanout` automatically. |
 
 **Common**
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `gtk-egl` | yes | Keep GTK/EGL consoles alive: clear stuck GL-block state, skip swaps for hidden windows, re-blit on focus, and allow a refresh-rate override. |
-| `spice-gl` | yes | Keep SPICE channels (agent, USB, clipboard) usable alongside a GL console. |
-| `gtk-scanout` | no | Generic GTK Vulkan presenter plumbing for direct scanouts, including geometry tracking for input. Pulled in automatically by `virgl-gtk`, `vmvga-gtk` and `reims-gtk`. |
-| `usb-trackpad` | yes | Pull the QEMU-HIDKit overlay: Precision Touchpad (PTP) or Apple trackpad with multi-touch, evdev input and a visible guest cursor. Works independently of the GPU presentation patches. |
-| `usb-kbdremap` | no | Pull QEMU-HIDKit's keyboard remap profiles for `usb-kbd`; the macOS profile swaps Ctrl/Cmd and fixes PrintScreen/Delete. |
+| `gtk-egl` | yes | Keeps the GTK/EGL console stable on focus changes and hidden windows, and clears stuck GL state. |
+| `spice-gl` | yes | Keeps SPICE USB redirection, clipboard and guest agent channels working alongside the GTK GL display. |
+| `gtk-scanout` | no | Shared GTK Vulkan presenter plumbing for direct scanout and input geometry. Auto-enabled by the direct-scanout options; leave off otherwise. |
+| `usb-trackpad` | yes | USB Precision/Apple trackpad via QEMU-HIDKit, with multi-touch gestures, host touchpad input and a visible guest cursor. |
+| `usb-kbdremap` | no | QEMU-HIDKit keyboard remap profiles; the macOS profile swaps Ctrl/Cmd and fixes Delete/PrintScreen for the macOS template. |
 
-Presentation dependencies are explicit and layered: `reims-gtk`, `virgl-gtk` and `vmvga-gtk` declare what they need instead of relying on patch-order context, and `usb-trackpad` needs none of them. The common presenter backend is built as a separate `qemu-gtk` library artifact from the reusable Vulkan presenter crates via QEMU-GTKKit. The GTK flags pull the same pinned QEMU-GTKKit source; the HID flags pull the same pinned QEMU-HIDKit source, and every flag remains independently selectable.
+Flags marked **Default: yes** are pre-selected; optional flags stay off unless you need them. `gtk-scanout` is dependency plumbing and turns on automatically with any direct-scanout option. The direct-scanout options build the shared `qemu-gtk` presenter library from QEMU-GTKKit and require Rust/cargo.
 
 </details>
 
@@ -230,32 +222,32 @@ Presentation dependencies are explicit and layered: `reims-gtk`, `virgl-gtk` and
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `menu-pciplug` | yes | Curated PCIe hotplug menu and device picker. |
-| `menu-usbplug` | yes | USB hotplug menu with a live device cache. |
-| `menu-macos` | yes | Translate macOS Send Key combos to the physical keys QEMU expects, plus shutdown/restart keys. |
-| `gtk-embed` | yes | Embed QEMU's GTK window in the console viewport and match the guest video mode to the console size. |
-| `adaptive-paths` | yes | Derive installed virt-manager data paths from the target's runtime location so moved/renamed targets keep working without rewriting. |
+| `menu-pciplug` | yes | Adds Virtual Machine → Redirect PCIe device, with a curated picker that hides boot displays and mounted filesystems. |
+| `menu-usbplug` | yes | Adds Virtual Machine → Redirect USB device with a live device cache for webcams, Bluetooth and USB devices. |
+| `menu-macos` | yes | Adds macOS shortcuts, including shutdown/restart keys, to the Send Key menu using `usb-kbd` `profile=macos`. |
+| `gtk-embed` | yes | Embeds the QEMU GTK window in the virt-manager console and matches the guest video mode to the console size. |
+| `adaptive-paths` | yes | Derives virt-manager data paths from the target location so moved or renamed targets keep working. |
 
 **OVMF patches**
 
-| Flag | What it does |
-| --- | --- |
-| `nomessage` | Show BdsDxe messages only on failure. |
-| `nosplash` | Replace the TianoCore splash with a blank image. |
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `nomessage` | yes | Shows UEFI (BdsDxe) boot messages only when boot fails. |
+| `nosplash` | yes | Replaces the TianoCore splash logo with a blank screen. |
 
 **Host and post-install tools**
 
-| Page | Flag | What it does |
-| --- | --- | --- |
-| host | `deps` | Install build and runtime packages (sudo). |
-| host | `vfio` | Install the opt-in VFIO helper, udev rule and sudoers entry for session-mode VFIO. |
-| host | `xml` | Render the example domains into the target. |
-| host | `libvirt` | Set up AppArmor rules, target ownership and traversal for libvirt. |
-| host | `iommu` | Write an IOMMU / VFIO readiness report to `target/state/iommu-report.txt`. |
-| after | `verify` | Check launcher, QEMU and firmware paths. |
-| after | `desktop-item` | Create a desktop-menu entry. |
-| after | `clean-sources` | Delete upstream source and build caches. |
-| after | `clean-deps` | Remove build-only packages; runtime packages are kept. |
+| Page | Flag | Default | What it does |
+| --- | --- | --- | --- |
+| host | `deps` | no | Installs missing build tools and runtime packages with sudo. Enable this on a fresh host. |
+| host | `vfio` | no | Installs the session VFIO helper, udev rule and sudoers entry. Only needed for PCI passthrough. |
+| host | `xml` | no | Writes `macos.xml`, `cachyos.xml` and `windows.xml` to `target/share/examples`. |
+| host | `libvirt` | yes | Fixes AppArmor rules, target ownership and parent traversal so session libvirt can launch the built QEMU. Uses sudo. |
+| host | `iommu` | yes | Writes an IOMMU groups and VFIO readiness report to `target/state` for checking passthrough readiness. |
+| after | `clean-sources` | yes | Deletes the source cache and build outputs after install; you can rebuild later. |
+| after | `verify` | yes | Checks the launcher, QEMU and firmware paths after install. |
+| after | `desktop-item` | yes | Adds a VMM entry to the desktop application menu. |
+| after | `clean-deps` | no | Removes build-only packages after install with sudo; runtime packages stay installed. |
 
 </details>
 
@@ -329,7 +321,7 @@ VMM is free software under the [GNU GPL v2 or later](LICENSE). Third-party compo
 - **[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)** — Reims virtual GPU, option ROM sources and the reusable Vulkan presenter crates used by the common `qemu-gtk` library.
 - **EDK II / OVMF** — BSD-2-Clause-Patent. Firmware images and silent-boot patches.
 
-The Windows screenshot also shows [808x/portable-apps](https://github.com/808x/portable-apps), a separate project for self-contained app packages and sandbox integration.
+The Windows demo also shows [808x/portable-apps](https://github.com/808x/portable-apps), a separate project for self-contained app packages and sandbox integration.
 
 VMM is an independent project and is not affiliated with QEMU, virt-manager, Red Hat or the dxvk authors.
 

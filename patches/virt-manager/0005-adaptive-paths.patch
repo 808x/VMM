@@ -1,7 +1,7 @@
 # VMM_PAGE: virt-manager
 # VMM_FLAG: adaptive-paths
-# VMM_NAME: Relocatable installation paths
-# VMM_DESC: Derive virt-manager data paths from its installed location instead of a hardcoded build-time path
+# VMM_NAME: Relocatable install paths
+# VMM_DESC: (Recommended) Derives virt-manager data paths from target location. Moved or renamed target keeps working without rebuild
 # VMM_SECTION: Common
 # VMM_DEPS: -
 # VMM_TICK: yes

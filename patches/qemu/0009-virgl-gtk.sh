@@ -1,8 +1,8 @@
 #!/bin/bash
 # VMM_PAGE: qemu
 # VMM_FLAG: virgl-gtk
-# VMM_NAME: Virgl direct scanout presentation
-# VMM_DESC: Present virtio-vga-gl/Venus blob scanouts directly in the GTK window, skipping EGL readback
+# VMM_NAME: Linux direct GTK display
+# VMM_DESC: (Optional) Draws virtio-vga-gl/Venus blob scanout directly in GTK window without EGL readback; needs Rust/cargo and turns on gtk-scanout automatically
 # VMM_SECTION: Linux
 # VMM_TICK: no
 # VMM_DEPS: gtk-scanout

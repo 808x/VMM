@@ -5,7 +5,7 @@
 # VMM_VAR: verify
 # VMM_TICK: yes
 # VMM_PHASE: post
-# VMM_DESC: Check the launcher, QEMU and firmware paths after install.
+# VMM_DESC: (Recommended) Checks launcher, QEMU and firmware paths after install
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../lib.sh"

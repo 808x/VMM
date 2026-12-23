@@ -1,7 +1,7 @@
 # VMM_PAGE: virt-manager
 # VMM_FLAG: menu-pciplug
 # VMM_NAME: PCIe hotplug menu
-# VMM_DESC: Curated PCI redirect submenu and device picker
+# VMM_DESC: (Recommended) Adds Virtual Machine -> Redirect PCIe device; picker hides boot displays and mounted filesystems
 # VMM_SECTION: Common
 # VMM_TICK: yes
 # VMM_INSTALL: modules/pci_redirect.py:virtManager

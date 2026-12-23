@@ -1,10 +1,10 @@
 #!/bin/bash
 # VMM_PAGE: host
 # VMM_FLAG: xml
-# VMM_NAME: Write domain XML examples
+# VMM_NAME: Render example domain XML
 # VMM_VAR: emit_domains
 # VMM_PHASE: post
-# VMM_DESC: Render macos.xml, cachyos.xml and windows.xml into target/share/examples.
+# VMM_DESC: (Optional) Writes macos.xml, cachyos.xml and windows.xml to target/share/examples
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../lib.sh"

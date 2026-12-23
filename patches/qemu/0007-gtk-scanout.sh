@@ -1,8 +1,8 @@
 #!/bin/bash
 # VMM_PAGE: qemu
 # VMM_FLAG: gtk-scanout
-# VMM_NAME: GTK Vulkan scanout presenter
-# VMM_DESC: Present dma-buf scanouts directly in the GTK window and track their geometry for input
+# VMM_NAME: GTK direct-scanout plumbing (auto)
+# VMM_DESC: Shared GTK Vulkan presenter for scanout and input geometry. Leave off otherwise
 # VMM_SECTION: Common
 # VMM_TICK: no
 # VMM_DEPS: gtk-egl

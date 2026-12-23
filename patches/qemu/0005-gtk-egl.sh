@@ -1,8 +1,8 @@
 #!/bin/bash
 # VMM_PAGE: qemu
 # VMM_FLAG: gtk-egl
-# VMM_NAME: GTK EGL lifecycle and swap guards
-# VMM_DESC: Force-clear stuck GL blocks, skip hidden-window swaps, re-blit on focus and allow a refresh-rate override
+# VMM_NAME: Stable GTK GL display
+# VMM_DESC: (Recommended) Keeps GTK/EGL console stable, clears stuck GL states, skips hidden-window swaps and redraws upon focus
 # VMM_SECTION: Common
 # VMM_TICK: yes
 # VMM_DEPS: -

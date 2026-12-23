@@ -1,7 +1,7 @@
 # VMM_PAGE: ovmf
 # VMM_FLAG: nomessage
 # VMM_NAME: Quiet UEFI boot
-# VMM_DESC: Show firmware boot messages only when something fails
+# VMM_DESC: (Recommended) Shows UEFI (BdsDxe) boot messages only when boot fails
 # VMM_DEPS: -
 # VMM_TICK: yes
 --- a/OvmfPkg/Library/PlatformBmPrintScLib/StatusCodeHandler.c

@@ -1,11 +1,11 @@
 #!/bin/bash
 # VMM_PAGE: after
 # VMM_FLAG: desktop-item
-# VMM_NAME: Create .desktop launcher item
+# VMM_NAME: Add desktop launcher
 # VMM_VAR: launchitem
 # VMM_TICK: yes
 # VMM_PHASE: post
-# VMM_DESC: Write vmm.desktop so the app appears in the desktop menu.
+# VMM_DESC: (Recommended) Adds VMM entry to desktop application menu
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../lib.sh"

@@ -1,8 +1,8 @@
 #!/bin/bash
 # VMM_PAGE: host
 # VMM_FLAG: iommu
-# VMM_NAME: IOMMU & VFIO readiness report
-# VMM_DESC: Dump IOMMU groups, drivers and VFIO readiness into target/state; paste-ready.
+# VMM_NAME: IOMMU/VFIO readiness report
+# VMM_DESC: (Recommended) Writes IOMMU groups and VFIO readiness report to target/state. Use to check PCI passthrough readiness
 # VMM_TICK: yes
 # VMM_VAR: iommu_report
 # VMM_SUDO: no

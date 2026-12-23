@@ -1,10 +1,10 @@
 #!/bin/bash
 # VMM_PAGE: host
 # VMM_FLAG: vfio
-# VMM_NAME: Session VFIO helper (host-global)
+# VMM_NAME: Session VFIO helper (optional)
 # VMM_VAR: session_vfio
 # VMM_PHASE: post
-# VMM_DESC: Install /usr/local/sbin/vmm-vfio-ctl, a udev rule and sudoers entry.
+# VMM_DESC: (Optional) Installs session VFIO helper, udev rule and sudoers entry. Enable only for PCI passthrough
 # VMM_SUDO: yes
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -1,8 +1,8 @@
 #!/bin/bash
 # VMM_PAGE: qemu
 # VMM_FLAG: reims-gtk
-# VMM_NAME: GTK Vulkan surface presentation hooks
-# VMM_DESC: Draw Reims frames into the QEMU GTK widget without EGL readback
+# VMM_NAME: Reims direct GTK display
+# VMM_DESC: (Optional) Draws Reims GPU frames in GTK widget without EGL readback. Needs reims and Rust/cargo; turns on gtk-scanout automatically
 # VMM_SECTION: macOS
 # VMM_TICK: no
 # VMM_DEPS: reims,gtk-scanout

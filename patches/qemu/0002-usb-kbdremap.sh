@@ -1,8 +1,8 @@
 #!/bin/bash
 # VMM_PAGE: qemu
 # VMM_FLAG: usb-kbdremap
-# VMM_NAME: USB keyboard remapping
-# VMM_DESC: Keyboard remap profiles for usb-kbd (macOS swaps Ctrl/Cmd and fixes PrintScreen/Delete)
+# VMM_NAME: macOS keyboard mapping profile
+# VMM_DESC: (Recommended for macOS) Adds QEMU-HIDKit keyboard remap profiles. macOS profile swaps Ctrl/Cmd and fixes Delete/PrintScreen; needed by macOS template's usb-kbd
 # VMM_SECTION: Common
 # VMM_TICK: no
 # VMM_DEPS: -

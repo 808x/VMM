@@ -1,7 +1,7 @@
 # VMM_PAGE: virt-manager
 # VMM_FLAG: menu-macos
-# VMM_NAME: macOS Send Keys menu
-# VMM_DESC: Send macOS shortcuts and shutdown/restart keys to a usb-kbd with profile=macos
+# VMM_NAME: macOS Send Key menu
+# VMM_DESC: (Recommended) Adds macOS shortcuts to Send Key menu; includes shutdown/restart keys and uses usb-kbd profile=macos
 # VMM_SECTION: macOS
 # VMM_DEPS: -
 # VMM_TICK: yes

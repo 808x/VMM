@@ -5,7 +5,7 @@
 # VMM_VAR: clean_sources
 # VMM_TICK: yes
 # VMM_PHASE: final
-# VMM_DESC: Delete the source cache and build outputs; safe to rebuild later.
+# VMM_DESC: (Recommended) Deletes source cache and build outputs after install; can rebuild later
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../lib.sh"

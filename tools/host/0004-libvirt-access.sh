@@ -1,11 +1,11 @@
 #!/bin/bash
 # VMM_PAGE: host
 # VMM_FLAG: libvirt
-# VMM_NAME: Grant libvirt access to this target
+# VMM_NAME: Allow libvirt to launch QEMU
 # VMM_VAR: libvirt_access
 # VMM_TICK: yes
 # VMM_PHASE: define
-# VMM_DESC: Fix AppArmor rules, parent traversal and target ownership so libvirtd can launch the compiled QEMU.
+# VMM_DESC: (Recommended) Fixes AppArmor rules, target ownership and parent traversal. Session libvirt can then launch built QEMU; uses sudo
 # VMM_SUDO: yes
 # VMM_POST: yes
 set -eu

@@ -1,11 +1,11 @@
 #!/bin/bash
 # VMM_PAGE: host
 # VMM_FLAG: deps
-# VMM_NAME: Install build and runtime dependencies (host-global)
+# VMM_NAME: Install build/runtime dependencies
 # VMM_VAR: install_deps
 # VMM_PHASE: early
 # VMM_ARGS: --install build,runtime
-# VMM_DESC: Compiler, Meson/Ninja, dev headers for build; GTK3, libvirt, SPICE, Vulkan to run.
+# VMM_DESC: (Optional) Installs missing build tools and runtime packages with sudo; covers compiler, Meson/Ninja, dev headers, GTK, libvirt, SPICE and Vulkan. Enable on fresh host
 # VMM_SUDO: yes
 # VMM_POST: no
 set -eu

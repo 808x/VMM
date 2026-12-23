@@ -1,7 +1,7 @@
 # VMM_PAGE: virt-manager
 # VMM_FLAG: gtk-embed
-# VMM_NAME: Embedded console + video size
-# VMM_DESC: Embed the QEMU GTK window in the console viewport and sync the guest video mode to the console size
+# VMM_NAME: Embedded GTK console
+# VMM_DESC: (Recommended) Embeds QEMU GTK window in virt-manager console; also matches guest video mode to console size
 # VMM_SECTION: Common
 # VMM_TICK: yes
 # VMM_INSTALL: modules/gtk_embed.py:virtManager/details

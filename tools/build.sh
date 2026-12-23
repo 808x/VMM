@@ -565,20 +565,20 @@ list_engines() {
 list_builds() {
     case "${1:-}" in
         qemu)
-            printf 'compile|Compile from upstream|(Recommended) Builds a self-contained QEMU with the selected patches.|-\n'
-            printf 'link|Link existing binary|Reuse a system QEMU; no patches, virgl profile or vmvga.|path\n'
-            printf 'skip|Do not compile|Install no QEMU; the launcher falls back to PATH.|-\n'
+            printf 'compile|Compile from upstream|(Recommended) Builds self-contained QEMU with selected patches|-\n'
+            printf 'link|Link existing binary|Reuse system QEMU. No patches, virgl profile or vmvga|path\n'
+            printf 'skip|Do not compile|Skip QEMU install. Launcher falls back to PATH|-\n'
             ;;
         virt-manager)
-            printf 'compile|Compile from upstream|Build the fork with the selected UI patches.|-\n'
-            printf 'link|Link existing binary|Reuse an installed virt-manager; no patches are applied.|path\n'
-            printf 'skip|Do not compile|Install no virt-manager; use the host application instead.|-\n'
+            printf 'compile|Compile from upstream|(Recommended) Builds pre-patched virt-manager fork with selected UI patches|-\n'
+            printf 'link|Link existing binary|Reuse installed virt-manager. No patches applied|path\n'
+            printf 'skip|Do not compile|Skip virt-manager install. Use host application instead|-\n'
             ;;
         ovmf)
-            printf 'pull|Pull pre-patched binaries|Use the silent images bundled with this repository.|-\n'
-            printf 'compile|Compile from upstream|Build edk2 from the QEMU tarball; works without a QEMU build.|-\n'
-            printf 'link|Link existing CODE + VARS|Symlink a CODE/VARS pair already installed on the host.|path2\n'
-            printf 'skip|Do not install firmware|Leave firmware handling to the host or domain XML.|-\n'
+            printf 'pull|Pull pre-patched binaries|(Recommended) Uses pre-patched silent images bundled with this repository|-\n'
+            printf 'compile|Compile from upstream|Builds edk2 from QEMU tarball. Works without QEMU build|-\n'
+            printf 'link|Link existing CODE + VARS|Symlinks installed CODE/VARS pair from host|path2\n'
+            printf 'skip|Do not install firmware|Leaves firmware handling to host or domain XML|-\n'
             ;;
         *) die "unknown engine '${1:-}'" ;;
     esac
