@@ -5,29 +5,20 @@
 
 VMM is a reproducible source-and-patch build of QEMU, virt-manager and OVMF with hand-curated patches rigorously tested for maximum production stability. One installer produces a relocatable `target/` directory with Windows 11, CachyOS (Linux) and macOS templates under user-session libvirt (`qemu:///session`) — no disks or OS images included.
 
-## Features
+## Preview
 
 <table>
-  <tr>
-    <td colspan="2"><img src="assets/screenshots/demo_tui.svg" width="100%" alt="Animated VMM Builder TUI walkthrough: pages advance from QEMU through review, then build output floods in line by line with a blinking cursor"><br><b>Installer menu</b>: six-page TUI installer for QEMU, OVMF, virt-manager, host tools, post-install and review, with live dependency checks and a terminal build flood. Runs in any terminal or a bare Linux TTY.</td>
-  </tr>
   <tr>
     <td colspan="2"><img src="assets/screenshots/demo_macos.svg" width="100%" alt="Animated macOS demo: four-finger swipe gestures move from Safari to the Music desktop, then the Virtual Machine menu redirects the USB webcam and shows the camera privacy indicator"><br><b>macOS</b>: Reims virtual GPU and Apple trackpad gestures. Four-finger Space swipes move between Safari and the Music desktop, then the Virtual Machine menu's USB hotplug redirects the integrated webcam and lights the camera privacy indicator.</td>
   </tr>
   <tr>
     <td colspan="2"><img src="assets/screenshots/demo_windows.svg" width="100%" alt="Animated Windows 11 demo: the Virtual Machine menu redirects the NVIDIA GPU, trackpad gestures open the app switcher and minimize, and Task Manager zooms into GPU performance"><br><b>Windows 11</b>: VMware SVGA 3D with DXVK, host-driven resolution and SPICE USB channels. The Virtual Machine menu hotplugs the NVIDIA GPU, trackpad gestures drive the app switcher and minimize, and Task Manager zooms into its GPU performance page.</td>
   </tr>
-  <tr>
-    <td colspan="2"><img src="assets/screenshots/demo_cachyos.svg" width="100%" alt="Animated CachyOS demo: the Send Key menu switches to the VMM Builder TUI while top-bar CPU and RAM meters update"><br><b>CachyOS (Linux)</b>: virtio-vga-gl with Venus and direct GTK scanout. The Send Key menu switches to the VMM Builder TUI while the top-bar CPU and RAM meters update.</td>
-  </tr>
-  <tr>
-    <td colspan="2"><img src="assets/screenshots/dynamic_profile.webp" width="100%" alt="profile.conf with dynamic memory, vCPU and Venus hostmem formulas"><br><b>Dynamic profile</b>: host-derived memory, vCPU and Venus hostmem formulas in <code>profile.conf</code>; blank fields sync back from the live domain.</td>
-  </tr>
 </table>
 
 ## Quick start
 
-You need Linux with KVM, a user session libvirt (`qemu:///session`), and the usual desktop libraries. See [Requirements](#requirements) below.
+You need Linux with KVM, user-session libvirt (`qemu:///session`) and the runtime packages listed under [Requirements](#requirements).
 
 ```sh
 git clone https://github.com/808x/VMM.git
@@ -35,49 +26,31 @@ cd VMM
 ./install.sh
 ```
 
-`./install.sh` opens a menu. Use `A`–`Z` to toggle items and `1`–`6` to move between pages:
+`./install.sh` opens a six-page menu. Use `A`–`Z` to toggle items, `1`–`6` to change pages, and **Enter** to advance; **REVIEW** shows the exact command and builds.
 
-- **QEMU / OVMF / virt-manager** — choose what to build and which patches to include. Patches are grouped into `macOS`, `Windows`, `Linux` and `Common` sections.
-- **HOST** — on a fresh machine, enable `deps` to install the build and runtime packages. Other optional helpers cover VFIO, XML rendering, libvirt access and IOMMU reports.
-- **AFTER** — verification, desktop shortcut, and cleanup helpers.
-- **REVIEW** — shows the exact command that will run; press **Enter** to build.
+- **QEMU / OVMF / virt-manager** — choose components and patch groups (`macOS`, `Windows`, `Linux`, `Common`).
+- **HOST** — enable `deps` on a fresh machine to install build and runtime packages; optional helpers cover VFIO, XML, libvirt and IOMMU reports.
+- **AFTER** — verification, desktop shortcut and cleanup helpers.
 
-Once the build finishes, start the desktop:
+Once the build finishes:
 
 ```sh
 ./target/launch.sh
 ```
 
-The first launch defines the example domains from their templates and records their UUIDs in `target/profile.conf`. Existing domains are left alone, and their disks are never created for you — attach your own disk images or install media in virt-manager.
+The first launch defines the example domains and records their UUIDs in `target/profile.conf`. Existing domains are left alone, and disks are never created for you — attach your own images or install media in virt-manager.
 
-Useful things to know:
-
-- Re-running `./install.sh` skips components whose patch/lock stamps have not changed. `VMM_FORCE_BUILD=1` forces a rebuild.
-- `./install.sh --target=/some/dir` installs the target elsewhere. `launch.sh` relocates a moved or extracted target automatically; `bin/vmm-relocate` also does it manually. `vmm-define --sync` refreshes the domains.
-- Host-global helpers (VFIO rule, sudoers, udev, AppArmor) are installed once. After moving the target, refresh them with `sudo <target>/bin/vmm-host-tools`.
-- `./target/launch.sh` normally runs without sudo. On an AppArmor host, a freshly extracted release asks once for the libvirt policy rule (`sudo bin/vmm-host-tools --libvirt-only`).
+- Re-running `./install.sh` skips unchanged components; `VMM_FORCE_BUILD=1` forces a rebuild.
+- `./install.sh --target=/some/dir` installs elsewhere. `launch.sh` and `bin/vmm-relocate` relocate a moved target automatically; `vmm-define --sync` refreshes the domains.
+- Host-global helpers are installed once; after moving the target refresh them with `sudo <target>/bin/vmm-host-tools`. On AppArmor hosts the launcher asks once for the libvirt policy rule.
 
 ### Prebuilt release
 
-Published GitHub releases attach the built `target/` contents directly as
-`vmm-prebuilt-<tag>-x86_64-linux-gnu.tar.gz`. It is built on Debian 12
-(bookworm, glibc 2.36). Extract the archive into a directory and run:
+GitHub releases attach the prebuilt `target/` contents as `vmm-prebuilt-<tag>-x86_64-linux-gnu.tar.gz`, built on Debian 12 (glibc 2.36). Extract the archive and run `./launch.sh`. The launcher refreshes paths for the current location, so the directory can be moved or renamed. Install the runtime packages first (see [Requirements](#requirements)); the archive includes QEMU, virglrenderer, DXVK, Reims, qemu-gtk, virt-manager and OVMF, but not the source tree or VM disks. For PCI passthrough, run `sudo bin/vmm-host-tools` once.
 
-```sh
-./launch.sh
-```
+## Command line
 
-The launcher refreshes all generated path data for its current location on
-every run, so the directory can be renamed or moved freely. On an AppArmor
-host it also prompts once for the libvirt policy rule; PCI passthrough users
-can run `sudo bin/vmm-host-tools` once for the VFIO helper. The archive
-includes the compiled QEMU, virglrenderer, DXVK, Reims, qemu-gtk,
-virt-manager and OVMF, but not the source tree or VM disk images. Runtime
-desktop packages and a Vulkan ICD still come from your distro.
-
-### Unattended install
-
-Skip the menu by passing every choice on the command line:
+Skip the menu by passing every choice; flag order does not matter, patch names come from `./install.sh --list-patches`, and dependencies resolve automatically.
 
 ```sh
 ./install.sh --qemu:bin=compile --qemu:patch=vmvga,gtk-egl,spice-gl,usb-trackpad \
@@ -86,9 +59,15 @@ Skip the menu by passing every choice on the command line:
              --tool=libvirt,xml,verify,desktop-item
 ```
 
-Check a selection without changing anything:
+Common flags:
 
 ```sh
+./install.sh --qemu:bin=compile|skip|link:/path/to/qemu-system-x86_64
+./install.sh --ovmf:bin=pull|compile|link|skip
+./install.sh --ovmf:code=PATH --ovmf:vars=PATH
+./install.sh --virtmgr:bin=compile|skip|link:/usr/bin/virt-manager
+./install.sh --tool=deps,vfio,xml,libvirt,iommu,verify,desktop-item,clean-sources
+./install.sh --update                 # resolve new upstream locks
 ./install.sh --dry-run --qemu:bin=compile --virtmgr:bin=compile --ovmf:bin=compile
 ./install.sh --list-patches
 ```
@@ -112,20 +91,6 @@ Supported fields: `NAME`, `UUID`, `CURRENTMEM`, `MAXIMUMMEM`, `EMULATOR`, `OVMF_
 
 Every launch runs `vmm-define --sync` against session libvirt before starting virt-manager. It updates only value nodes (memory, firmware paths, MAC, NIC and disk source), preserving domain identity, devices and custom `qemu:arg` lines. Set `VMM_NO_SYNC=1` to skip the sync.
 
-### Command line
-
-```sh
-./install.sh --qemu:bin=compile|skip|link:/path/to/qemu-system-x86_64
-./install.sh --qemu:patch=vmvga,gtk-egl,spice-gl,usb-trackpad
-./install.sh --ovmf:bin=pull|compile|link|skip
-./install.sh --ovmf:code=PATH --ovmf:vars=PATH
-./install.sh --virtmgr:bin=compile|skip|link:/usr/bin/virt-manager
-./install.sh --tool=deps,vfio,xml,libvirt,iommu,verify,desktop-item,clean-sources
-./install.sh --update                 # resolve new upstream locks
-```
-
-Patch flags are the names shown by `./install.sh --list-patches`. Dependencies are resolved automatically; flag order does not matter.
-
 ## Requirements
 
 - Linux with KVM and the libvirt **session** daemon (`qemu:///session`).
@@ -137,7 +102,12 @@ Patch flags are the names shown by `./install.sh --list-patches`. Dependencies a
 
 On Debian and Fedora families, `--tool=deps` (or `deps` on the HOST page) installs the distro packages. Without it, the installer reports what is missing.
 
-For a prebuilt release, install the runtime packages first. On Debian 12 or Ubuntu 24.04+:
+For a prebuilt release, install the runtime packages first. `--tool=deps` covers these automatically on Debian and Fedora families.
+
+<details>
+<summary><b>Distro runtime package lists</b></summary>
+
+**Debian 12 / Ubuntu 24.04+**
 
 ```sh
 sudo apt install python3 python3-gi python3-gi-cairo python3-cairo \
@@ -150,7 +120,7 @@ sudo apt install python3 python3-gi python3-gi-cairo python3-cairo \
   passt mesa-vulkan-drivers
 ```
 
-On Arch Linux:
+**Arch Linux**
 
 ```sh
 sudo pacman -S --needed python python-gobject python-cairo python-requests \
@@ -161,9 +131,7 @@ sudo pacman -S --needed python python-gobject python-cairo python-requests \
   passt
 ```
 
-Install the Vulkan ICD for your GPU as well (for example `vulkan-intel`, `vulkan-radeon`, `vulkan-nouveau`, or your vendor's driver).
-
-On Fedora:
+**Fedora**
 
 ```sh
 sudo dnf install python3 python3-gobject python3-cairo python3-libvirt \
@@ -175,6 +143,10 @@ sudo dnf install python3 python3-gobject python3-cairo python3-libvirt \
   libcacard libfdt cyrus-sasl-lib libpng libjpeg-turbo libzstd \
   passt mesa-vulkan-drivers
 ```
+
+Install the Vulkan ICD for your GPU as well (for example `vulkan-intel`, `vulkan-radeon`, `vulkan-nouveau`, or your vendor driver).
+
+</details>
 
 ## What's included
 
@@ -211,7 +183,7 @@ sudo dnf install python3 python3-gobject python3-cairo python3-libvirt \
 | `usb-trackpad` | yes | USB Precision/Apple trackpad via QEMU-HIDKit, with multi-touch gestures, host touchpad input and a visible guest cursor. |
 | `usb-kbdremap` | no | QEMU-HIDKit keyboard remap profiles; the macOS profile swaps Ctrl/Cmd and fixes Delete/PrintScreen for the macOS template. |
 
-Flags marked **Default: yes** are pre-selected; optional flags stay off unless you need them. `gtk-scanout` is dependency plumbing and turns on automatically with any direct-scanout option. The direct-scanout options build the shared `qemu-gtk` presenter library from QEMU-GTKKit and require Rust/cargo.
+Flags marked **Default: yes** are pre-selected; optional flags stay off unless you need them. `gtk-scanout` is dependency plumbing and turns on automatically with any direct-scanout option.
 
 </details>
 
@@ -297,9 +269,22 @@ target/
 
 </details>
 
+## Feature showcase
+
+<table>
+  <tr>
+    <td colspan="2"><img src="assets/screenshots/demo_tui.svg" width="100%" alt="Animated VMM Builder TUI walkthrough: pages advance from QEMU through review, then build output floods in line by line with a blinking cursor"><br><b>Installer menu</b>: six-page TUI installer for QEMU, OVMF, virt-manager, host tools, post-install and review, with live dependency checks and a terminal build flood. Runs in any terminal or a bare Linux TTY.</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="assets/screenshots/demo_cachyos.svg" width="100%" alt="Animated CachyOS demo: the Send Key menu switches to the VMM Builder TUI while top-bar CPU and RAM meters update"><br><b>CachyOS (Linux)</b>: virtio-vga-gl with Venus and direct GTK scanout. The Send Key menu switches to the VMM Builder TUI while the top-bar CPU and RAM meters update.</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="assets/screenshots/dynamic_profile.webp" width="100%" alt="profile.conf with dynamic memory, vCPU and Venus hostmem formulas"><br><b>Dynamic profile</b>: host-derived memory, vCPU and Venus hostmem formulas in <code>profile.conf</code>; blank fields sync back from the live domain.</td>
+  </tr>
+</table>
+
 ## Notes and limitations
 
-- The Reims virtual GPU requires Linux 7.2 or later on the host (`/dev/udmabuf` access is also needed). On older kernels QEMU rejects only the Reims device; vmvga, virgl, the common GTK presenter and the other VMs are unaffected.
 - Windows guest audio uses emulated Intel HDA and can crackle under heavy host CPU load; passing through a USB audio device is the reliable workaround.
 - Trackpad gestures require session libvirt. System-mode libvirt gives QEMU a private `/dev`, so the evdev trackpad is unavailable there. The evdev reader is built into the bundled QEMU binary; no external evdev helper or `libevdev` package is required, only read access to the host's `/dev/input/eventX` touchpad node.
 - The macOS template keeps `Recovery.img` attached as an auxiliary SATA disk; the recovery volume may appear mounted in macOS, but removing it can leave the VM stuck at the Apple boot logo.
