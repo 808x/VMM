@@ -1,6 +1,9 @@
 <p align="center"><img src="assets/logo.svg" width="140" alt="VMM logo"></p>
 <h1 align="center">VMM</h1>
 
+<p align="center"><img src="assets/screenshots/demo_vms.svg" width="100%" alt="Animated VMM demo cycling through macOS, Windows 11 and CachyOS in workspace-style slides: macOS Reims vGPU with trackpad gestures and USB webcam redirect, Windows 11 vmvga/DXVK with PCIe GPU hotplug, and CachyOS virtio-vga-gl/Venus with Send Key switching to the VMM Builder TUI"></p>
+<p align="center"><sub><i><b>Animated preview:</b> macOS, Windows 11, CachyOS guests demonstrating hotplug device redirection and multitouch gestures</i></sub></p>
+
 ## What is VMM?
 
 VMM is a reproducible source-and-patch build of QEMU, virt-manager and OVMF with hand-curated patches rigorously tested for maximum production stability. One installer produces a relocatable `target/` directory with Windows 11, CachyOS (Linux) and macOS templates under user-session libvirt (`qemu:///session`) — no disks or OS images included.
@@ -21,8 +24,6 @@ VMM is a reproducible source-and-patch build of QEMU, virt-manager and OVMF with
 
 ## Features
 
-<p align="center"><img src="assets/screenshots/demo_vms.svg" width="100%" alt="Animated VMM demo cycling through macOS, Windows 11 and CachyOS in workspace-style slides: macOS Reims vGPU with trackpad gestures and USB webcam redirect, Windows 11 vmvga/DXVK with PCIe GPU hotplug, and CachyOS virtio-vga-gl/Venus with Send Key switching to the VMM Builder TUI"></p>
-
 <table>
   <tr>
     <td colspan="2"><img src="assets/screenshots/demo_tui.svg" width="100%" alt="Animated VMM Builder TUI walkthrough: pages advance from QEMU through review, then build output floods in line by line with a blinking cursor"><br><b>Installer menu</b>: six pages for QEMU, OVMF, virt-manager, host tools, post-install and review. Runs in any terminal or a bare Linux TTY.</td>
@@ -41,6 +42,9 @@ VMM is a reproducible source-and-patch build of QEMU, virt-manager and OVMF with
   </tr>
   <tr>
     <td colspan="2"><img src="assets/screenshots/vm_windows.png" width="100%" alt="Windows 11 desktop and Task Manager"><br><b>Windows 11</b> — VMware SVGA 3D with DXVK, host-driven resolution and SPICE channels kept for USB and the guest agent.</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="assets/screenshots/vm_cachyos.png" width="100%" alt="CachyOS desktop"><br><b>CachyOS (Linux)</b> — virtio-vga-gl with Venus, dynamic host memory and an embedded GL console.</td>
   </tr>
 </table>
 
