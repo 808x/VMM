@@ -23,8 +23,8 @@ QEMU_GTK_REFRESH_RATE=60
 #MESA_VK_DEVICE_SELECT=8086:9a60
 #VK_DRIVER_FILES=/usr/share/vulkan/icd.d/your_driver.json
 
-# Host paths: override with VMM_NVRAM when the tree moves.
-NVRAM_DIR="${VMM_NVRAM:-/var/lib/libvirt/qemu/nvram}"
+# Keep the session libvirt config and NVRAM inside the target.
+NVRAM_DIR="${VMM_NVRAM:-$TARGET/config/libvirt/qemu/nvram}"
 
 # User-mode passt networking; one tap per VM, SSH forwarded on CachyOS.
 

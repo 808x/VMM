@@ -63,7 +63,8 @@ fi
 # 3. Session libvirtd cannot raise RLIMIT_CORE from an unprivileged user.
 home=$(getent passwd "$USER_NAME" 2>/dev/null | cut -d: -f6)
 [ -n "$home" ] || home="/home/$USER_NAME"
-uc="$home/.config/libvirt/qemu.conf"
+uc="$TARGET/config/libvirt/qemu.conf"
+[ -f "$uc" ] || uc="$home/.config/libvirt/qemu.conf"
 if [ -f "$uc" ] && ! grep -qE '^[[:space:]]*max_core[[:space:]]*=' "$uc"; then
     printf '\n# VMM: avoid setrlimit(RLIM_INFINITY) under a user session.\nmax_core = 0\n' >> "$uc"
     note "set max_core = 0 in $uc"
